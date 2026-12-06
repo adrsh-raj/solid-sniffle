@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from quantdesk.data.universe import connect, export, latest, parse, sync
+from quantdesk.data.universe import INDEX_SITE, OFFICIAL, connect, export, latest, parse, sync
 
 
 class UniverseTests(unittest.TestCase):
@@ -34,6 +34,24 @@ class UniverseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sync(self.db, "official", forbidden, lambda: clock()+86402)
         self.assertEqual(latest(self.db, "official")[0], clock())
+
+    def test_archive_fallback_after_old_failed_attempt(self):
+        with self.db:
+            self.db.execute("INSERT INTO attempt VALUES('official', 999)")
+        calls = []
+        def load(url):
+            calls.append(url)
+            if url == OFFICIAL:
+                return b"<!doctype html> temporarily unavailable"
+            return self.raw.replace(b",", b";").replace(b"ISIN Code", b" isin CODE ")
+        sync(self.db, "official", load, lambda: 1000)
+        self.assertEqual(calls, [OFFICIAL, INDEX_SITE])
+        self.assertEqual(self.db.execute("SELECT url FROM observation").fetchone(), (INDEX_SITE,))
+
+    def test_diagnostic_on_two_invalid_responses(self):
+        with self.assertRaisesRegex(ValueError, "HTML/XML.*unrecognized constituent CSV columns"):
+            sync(self.db, "official", lambda url: b"<html>" if url == OFFICIAL else b"Wrong,Header")
+        self.assertIsNone(latest(self.db, "official"))
 
     def test_reject_invalid_inputs(self):
         for raw in [self.raw.replace(b"INE000000001", b"INE000000000"),

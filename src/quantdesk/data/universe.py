@@ -13,7 +13,8 @@ import time
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
-OFFICIAL = "https://www.niftyindices.com/IndexConstituent/ind_nifty200list.csv"
+OFFICIAL = "https://nsearchives.nseindia.com/content/indices/ind_nifty200list.csv"
+INDEX_SITE = "https://www.niftyindices.com/IndexConstituent/ind_nifty200list.csv"
 BLOB = "ee0a8df904ff9941b6698834b306dec08abdc650"
 SEED = f"https://api.github.com/repos/sac-1999/trading/git/blobs/{BLOB}"
 FIELDS = ("Company Name", "Industry", "Symbol", "Series", "ISIN Code")
@@ -21,13 +22,23 @@ IST = ZoneInfo("Asia/Kolkata")
 
 
 def parse(raw):
-    reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig"), newline=""))
-    if not set(FIELDS).issubset(reader.fieldnames or ()):
-        raise ValueError("Unexpected constituent file header")
+    body = raw.decode("utf-8-sig").lstrip()
+    if body.startswith("<"):
+        raise ValueError("received HTML/XML instead of the Nifty 200 CSV")
+    if not body:
+        raise ValueError("received an empty response")
+    header = body.splitlines()[0]
+    delimiter = max((",", ";", "\t"), key=header.count)
+    reader = csv.DictReader(io.StringIO(body, newline=""), delimiter=delimiter)
+    columns = [" ".join(k.split()).casefold() for k in reader.fieldnames]
+    expected = [k.casefold() for k in FIELDS]
+    if any(columns.count(k) != 1 for k in expected):
+        raise ValueError(f"unrecognized constituent CSV columns: {ascii(header[:160])}")
+    reader.fieldnames = columns
     rows = []
     symbols, isins = set(), set()
     for line in reader:
-        name, industry, symbol, series, isin = [(line[k] or "").strip() for k in FIELDS]
+        name, industry, symbol, series, isin = [(line[k] or "").strip() for k in expected]
         if not all((name, industry, symbol, series)) or not re.fullmatch(r"IN[A-Z0-9]{9}[0-9]", isin):
             raise ValueError("Incomplete or invalid constituent")
         if symbol in symbols or isin in isins:
@@ -75,22 +86,34 @@ def latest(db, feed):
 def sync(db, feed, loader=fetch, clock=time.time):
     url = SEED if feed == "seed" else OFFICIAL
     now = clock()
+    attempt_key = OFFICIAL if feed == "official" else feed
     with db:
         db.execute("BEGIN IMMEDIATE")
         previous = latest(db, feed)
         if previous and (feed == "seed" or now - previous[0] < 86400):
             return "cached", previous
-        attempt = db.execute("SELECT started FROM attempt WHERE feed=?", (feed,)).fetchone()
+        attempt = db.execute("SELECT started FROM attempt WHERE feed=?", (attempt_key,)).fetchone()
         if attempt and now - attempt[0] < 3600:
             raise ValueError("Previous request within one hour; use export for offline access")
-        db.execute("INSERT OR REPLACE INTO attempt VALUES(?,?)", (feed, now))
+        db.execute("INSERT OR REPLACE INTO attempt VALUES(?,?)", (attempt_key, now))
     bundled = Path(__file__).resolve().parents[3] / "data/nifty200-seed.csv"
-    raw = bundled.read_bytes() if feed == "seed" and loader is fetch and bundled.is_file() else loader(url)
     if feed == "seed":
+        raw = bundled.read_bytes() if loader is fetch and bundled.is_file() else loader(url)
         header = f"blob {len(raw)}\0".encode()
         if hashlib.sha1(header + raw).hexdigest() != BLOB:
             raise ValueError("Mirror does not match pinned Git object")
-    rows = parse(raw)
+        rows = parse(raw)
+    else:
+        errors = []
+        for url in (OFFICIAL, INDEX_SITE):
+            try:
+                raw = loader(url)
+                rows = parse(raw)
+                break
+            except (OSError, ValueError, csv.Error) as exc:
+                errors.append(f"{url}: {exc}")
+        else:
+            raise ValueError("Official sync failed. " + " | ".join(errors))
     digest = hashlib.sha256(raw).hexdigest()
     observed = clock()
     with db:

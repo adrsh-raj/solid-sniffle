@@ -13,8 +13,9 @@ The starter list is a public third-party snapshot from sac-1999/trading, file
 ind_nifty200list.csv, Git blob ee0a8df904ff9941b6698834b306dec08abdc650.
 Its effective date is unknown. Use it for instrument selection and pipeline testing.
 
-The default sync reads the public NSE Indices constituent CSV with one GET for
-the entire universe. Schedule this command daily on your machine to build an
+The default sync requests one constituent CSV from the NSE archive. If the request
+or validation fails, it tries the Nifty Indices download once and records the
+successful source URL. If both fail, it reports the reason for each. Schedule this command daily on your machine to build an
 observation history. Successful syncs are cached for 24 hours. Failed attempts
 can be retried after an hour. The previous receipt remains available offline.
 A successful sync validates 200 unique symbols and ISINs before committing the

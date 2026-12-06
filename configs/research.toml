@@ -1,0 +1,36 @@
+[hypothesis]
+name = "Persistent demand under gradual portfolio rebalancing"
+mechanism = "Slow institutional reallocations may generate sustained relative demand."
+counterparty = "Liquidity suppliers and earlier holders sell into persistent demand."
+falsifier = "Reject if net holdout performance fails single-signal controls or rank IC reverses across sectors or years."
+
+[experiment]
+seed = 7103
+lookback = 15
+min_train_weeks = 6
+embargo_sessions = 1
+holdout = "2024-09-02"
+capital = 1000000
+blend_weights = [0.25, 0.5, 0.75]
+
+[risk]
+name_cap = 0.12
+sector_cap = 0.35
+gross_cap = 0.90
+participation = 0.005
+weekly_turnover = 1.0
+annual_vol_target = 0.12
+daily_var_cap = 0.02
+drawdown_halt = 0.10
+kill = false
+
+[[costs]]
+effective = "2020-01-01"
+basis = "research assumptions only; calibrate against dated broker charges and fills"
+fee_bps = 5
+spread_bps = 3
+impact_bps = 20
+
+[review]
+min_holdout_weeks = 12
+familywise_alpha = 0.05

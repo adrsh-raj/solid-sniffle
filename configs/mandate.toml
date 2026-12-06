@@ -1,0 +1,8 @@
+provider = "upstox"
+universe = "point-in-time Nifty 200"
+bar_interval = "daily"
+rebalance = "weekly"
+direction = "long-only"
+mode = "research"
+live_capital_inr = 0
+leverage = false

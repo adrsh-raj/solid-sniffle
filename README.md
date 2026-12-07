@@ -1,6 +1,6 @@
 # Quantdesk
 
-A daily NSE equity research platform under development. The initial mandate is long-only historical Nifty 200 equities with weekly rebalancing. Upstox is the market-data provider.
+Quantdesk is an Indian multi-asset research platform under development. The runnable mandate is long-only Nifty 200 equities with weekly rebalancing. The architecture also covers individual equities, industry and custom groups, MCX commodity contracts and NSE currency derivatives. Upstox supplies supported price feeds. The architecture lists the exchange and benchmark sources for each segment.
 
 - [Architecture and acceptance milestones](ARCHITECTURE.md)
 - [Quant strategy design brief](docs/design/Astra_Design_Brief_Quant_Strategy.pdf)

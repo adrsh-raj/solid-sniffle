@@ -1,0 +1,584 @@
+{
+  "sessions": 742,
+  "version": "283e72b8a643cc2ac96948a67277c2f00bb3a3444f57b1fffd1017110a6239ed",
+  "trial_count": 6,
+  "results": {
+    "development": {
+      "momentum": {
+        "weeks": 93,
+        "net_return": -0.09790914000000028,
+        "sharpe": -2.6987309540829805,
+        "deflated_sharpe_probability": 2.5416571733676654e-09,
+        "max_drawdown": 0.1037580419057822,
+        "gross_paise": -6738581,
+        "cost_paise": 3052333,
+        "net_paise": -9790914,
+        "turnover": 0.4052419494999147,
+        "first_halt": "2020-03-20",
+        "symbol_round_trips": 103,
+        "average_sector_weights": {
+          "banks": 0.0983610542849006,
+          "IT services": 0.10464233100361174
+        },
+        "capacity_inr_fixed_trade_mix": 0.0,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.09368161145417216,
+        "rank_ic": {
+          "IT services": 0.053763440860215055,
+          "banks": -0.0913978494623656,
+          "2019": -0.00745341614906832,
+          "lower_vol": 0.0036866359447004587,
+          "higher_vol": -0.00092165898617512,
+          "2020": 0.011550151975683888
+        }
+      },
+      "reversal": {
+        "weeks": 93,
+        "net_return": -0.08815950000000028,
+        "sharpe": -1.9121412900363488,
+        "deflated_sharpe_probability": 3.0035126944477966e-05,
+        "max_drawdown": 0.10104491542266214,
+        "gross_paise": -4445982,
+        "cost_paise": 4369968,
+        "net_paise": -8815950,
+        "turnover": 0.5682344968897328,
+        "first_halt": "2020-09-25",
+        "symbol_round_trips": 154,
+        "average_sector_weights": {
+          "banks": 0.13256521510095823,
+          "IT services": 0.15180464430678434
+        },
+        "capacity_inr_fixed_trade_mix": 0.0,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.1850024101539411,
+        "rank_ic": {
+          "IT services": 0.0,
+          "banks": 0.13978494623655913,
+          "2019": 0.1515527950310559,
+          "lower_vol": 0.057142857142857134,
+          "higher_vol": 0.03778801843317972,
+          "2020": -0.04802431610942251
+        }
+      },
+      "low_vol": {
+        "weeks": 93,
+        "net_return": -0.10075630000000002,
+        "sharpe": -2.1547195919155295,
+        "deflated_sharpe_probability": 6.711336610024381e-07,
+        "max_drawdown": 0.10358138120550331,
+        "gross_paise": -6912605,
+        "cost_paise": 3163025,
+        "net_paise": -10075630,
+        "turnover": 0.4142357313050476,
+        "first_halt": "2020-03-27",
+        "symbol_round_trips": 103,
+        "average_sector_weights": {
+          "banks": 0.10510611422027048,
+          "IT services": 0.10240552505714731
+        },
+        "capacity_inr_fixed_trade_mix": 0.0,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.17181044149384794,
+        "rank_ic": {
+          "IT services": -0.07526881720430108,
+          "banks": -0.06451612903225806,
+          "2019": -0.09068322981366458,
+          "lower_vol": -0.06267281105990784,
+          "higher_vol": -0.10230414746543778,
+          "2020": -0.06139817629179334
+        }
+      },
+      "global_momentum": {
+        "weeks": 93,
+        "net_return": -0.07556690999999993,
+        "sharpe": -1.535626195845597,
+        "deflated_sharpe_probability": 0.0013643122214095067,
+        "max_drawdown": 0.08539042596666835,
+        "gross_paise": -4083769,
+        "cost_paise": 3472922,
+        "net_paise": -7556691,
+        "turnover": 0.4604270728986631,
+        "first_halt": null,
+        "symbol_round_trips": 129,
+        "average_sector_weights": {
+          "banks": 0.1032689325639448,
+          "IT services": 0.12717008329243495
+        },
+        "capacity_inr_fixed_trade_mix": 0.0,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.1387496688614938,
+        "rank_ic": {
+          "IT services": 0.053763440860215055,
+          "banks": -0.0913978494623656,
+          "2019": 0.02732919254658385,
+          "lower_vol": 0.01382488479262672,
+          "higher_vol": 0.176036866359447,
+          "2020": 0.10759878419452887
+        }
+      },
+      "equal_weight": {
+        "weeks": 93,
+        "net_return": -0.09426094000000085,
+        "sharpe": -1.9854327304579888,
+        "deflated_sharpe_probability": 0.00010020908044964509,
+        "max_drawdown": 0.10309324718646684,
+        "gross_paise": -3612323,
+        "cost_paise": 5813771,
+        "net_paise": -9426094,
+        "turnover": 0.7754077341381543,
+        "first_halt": "2020-02-14",
+        "symbol_round_trips": 311,
+        "average_sector_weights": {
+          "banks": 0.19472825051531392,
+          "IT services": 0.19318218079651095
+        },
+        "capacity_inr_fixed_trade_mix": 0.0,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.1081580625744896,
+        "rank_ic": {}
+      },
+      "combined": {
+        "weeks": 93,
+        "net_return": -0.09341037999999946,
+        "sharpe": -2.596467678490784,
+        "deflated_sharpe_probability": 5.740498237941038e-09,
+        "max_drawdown": 0.10007842093381714,
+        "gross_paise": -5954916,
+        "cost_paise": 3386122,
+        "net_paise": -9341038,
+        "turnover": 0.45059978699143205,
+        "first_halt": "2020-08-28",
+        "symbol_round_trips": 273,
+        "average_sector_weights": {
+          "banks": 0.10886096650109839,
+          "IT services": 0.11677752642320711
+        },
+        "capacity_inr_fixed_trade_mix": 0.0,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.14690650200634345,
+        "rank_ic": {
+          "IT services": -0.037037037037037035,
+          "banks": 0.043209876543209874,
+          "2019": 0.03850931677018634,
+          "lower_vol": 0.01836734693877551,
+          "higher_vol": -0.01714285714285714,
+          "2020": -0.03346938775510203
+        }
+      }
+    },
+    "holdout": {
+      "momentum": {
+        "weeks": 47,
+        "net_return": 0.0,
+        "sharpe": null,
+        "deflated_sharpe_probability": null,
+        "max_drawdown": 0.0,
+        "gross_paise": 0,
+        "cost_paise": 0,
+        "net_paise": 0,
+        "turnover": 0.0,
+        "first_halt": "2021-01-01",
+        "symbol_round_trips": 0,
+        "average_sector_weights": {},
+        "capacity_inr_fixed_trade_mix": null,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.0,
+        "rank_ic": {
+          "IT services": -0.05319148936170213,
+          "banks": -0.010638297872340425,
+          "2021": -0.023708206686930095,
+          "lower_vol": 0.0009216589861751151,
+          "higher_vol": -0.07142857142857142
+        },
+        "stressed_net": 0.0,
+        "decision": "REJECT"
+      },
+      "reversal": {
+        "weeks": 47,
+        "net_return": 0.0,
+        "sharpe": null,
+        "deflated_sharpe_probability": null,
+        "max_drawdown": 0.0,
+        "gross_paise": 0,
+        "cost_paise": 0,
+        "net_paise": 0,
+        "turnover": 0.0,
+        "first_halt": "2021-01-01",
+        "symbol_round_trips": 0,
+        "average_sector_weights": {},
+        "capacity_inr_fixed_trade_mix": null,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.0,
+        "rank_ic": {
+          "IT services": -0.1702127659574468,
+          "banks": -0.05319148936170213,
+          "2021": -0.06990881458966566,
+          "lower_vol": -0.0009216589861751057,
+          "higher_vol": -0.20357142857142857
+        },
+        "stressed_net": 0.0,
+        "decision": "REJECT"
+      },
+      "low_vol": {
+        "weeks": 47,
+        "net_return": 0.0,
+        "sharpe": null,
+        "deflated_sharpe_probability": null,
+        "max_drawdown": 0.0,
+        "gross_paise": 0,
+        "cost_paise": 0,
+        "net_paise": 0,
+        "turnover": 0.0,
+        "first_halt": "2021-01-01",
+        "symbol_round_trips": 0,
+        "average_sector_weights": {},
+        "capacity_inr_fixed_trade_mix": null,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.0,
+        "rank_ic": {
+          "IT services": 0.0425531914893617,
+          "banks": 0.010638297872340425,
+          "2021": -0.0030395136778115592,
+          "lower_vol": 0.019354838709677424,
+          "higher_vol": -0.046428571428571444
+        },
+        "stressed_net": 0.0,
+        "decision": "REJECT"
+      },
+      "global_momentum": {
+        "weeks": 47,
+        "net_return": 0.008637131325535119,
+        "sharpe": 0.3809306758048479,
+        "deflated_sharpe_probability": 0.5679557777367299,
+        "max_drawdown": 0.018188696471994836,
+        "gross_paise": 2543702,
+        "cost_paise": 1745257,
+        "net_paise": 798445,
+        "turnover": 0.47546577123649025,
+        "first_halt": null,
+        "symbol_round_trips": 65,
+        "average_sector_weights": {
+          "IT services": 0.1507112960880879,
+          "banks": 0.08672965077342376
+        },
+        "capacity_inr_fixed_trade_mix": 20723209.855072465,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.2512889037639905,
+        "rank_ic": {
+          "IT services": -0.05319148936170213,
+          "banks": -0.010638297872340425,
+          "2021": 0.005471124620060811,
+          "lower_vol": -0.02488479262672809,
+          "higher_vol": 0.0642857142857143
+        },
+        "stressed_net": 0.0,
+        "decision": "REJECT"
+      },
+      "equal_weight": {
+        "weeks": 47,
+        "net_return": 0.0,
+        "sharpe": null,
+        "deflated_sharpe_probability": null,
+        "max_drawdown": 0.0,
+        "gross_paise": 0,
+        "cost_paise": 0,
+        "net_paise": 0,
+        "turnover": 0.0,
+        "first_halt": "2021-01-01",
+        "symbol_round_trips": 0,
+        "average_sector_weights": {},
+        "capacity_inr_fixed_trade_mix": null,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.0,
+        "rank_ic": {},
+        "stressed_net": 0.0,
+        "decision": "CONTROL"
+      },
+      "combined": {
+        "weeks": 47,
+        "net_return": 0.0,
+        "sharpe": null,
+        "deflated_sharpe_probability": null,
+        "max_drawdown": 0.0,
+        "gross_paise": 0,
+        "cost_paise": 0,
+        "net_paise": 0,
+        "turnover": 0.0,
+        "first_halt": null,
+        "symbol_round_trips": 0,
+        "average_sector_weights": {},
+        "capacity_inr_fixed_trade_mix": null,
+        "ledger_reconciled": true,
+        "beta_to_peer_basket": 0.0,
+        "rank_ic": {},
+        "stressed_net": 0.0,
+        "decision": "REJECT"
+      }
+    }
+  },
+  "monthly_sleeve_review": {
+    "2021-01": {
+      "observations": 4,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-02": {
+      "observations": 8,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-03": {
+      "observations": 13,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-04": {
+      "observations": 16,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-05": {
+      "observations": 21,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-06": {
+      "observations": 25,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-07": {
+      "observations": 26,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-08": {
+      "observations": 26,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-09": {
+      "observations": 26,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-10": {
+      "observations": 26,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-11": {
+      "observations": 26,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    },
+    "2021-12": {
+      "observations": 26,
+      "effective_sleeve_dimensions": null,
+      "correlations": {
+        "momentum": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "reversal": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        },
+        "low_vol": {
+          "momentum": null,
+          "reversal": null,
+          "low_vol": null
+        }
+      }
+    }
+  },
+  "use": "Historical fixed-basket research; independent forward fills and licence review pending",
+  "paper_observations": 0,
+  "live_capital_inr": 0,
+  "source_sha256": {
+    "AXISBANK": "c7726b527d2b982514cd6ccc392dc5174a390a71a5453f3316684938e17a0ab6",
+    "HDFCBANK": "f5478fd05fb12e3bf4159967d80eb91f4f83d78f7e8a8044d3be0c5237af5101",
+    "ICICIBANK": "fd5e94181eb6c859057dffd03daaa9f4b20a4dcf29fdf7d091e8b3a6526f038b",
+    "INFY": "d0d9afe7f50876f674164f8c9f218e1ad81d03bfbdafabc5025332662f6293de",
+    "TCS": "989ab14bd5dd25c877ed78242c934a5729d4d2df0f9995849a9382e5b7d27871",
+    "WIPRO": "c316046854ad109ce580a53e2d38bcd92fc6ddd3944bd5b7a75b06c1b2b57f3a"
+  }
+}

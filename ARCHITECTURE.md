@@ -49,3 +49,5 @@ Validation uses chronological folds, purges overlapping labels, applies an embar
 ## Current checkpoint
 
 The runnable strategy is the weekly Nifty 200 equity rehearsal. The universe collector archives official constituent snapshots. Commodity and currency ingestion, derivative accounting and cross-asset execution are planned work. The first M1 component checks archived Upstox daily OHLCV data and receipt-time visibility. Historical index composition, sector coverage, exchange-calendar completeness, adjustment testing and licensing evidence are open. Upstox candle history alone does not supply this reference history.
+
+The [peer strategy study](data/peer-pods.md) implements three research sleeves, a separate central risk veto, risk-budgeted combination and a chronological fixed-basket review. Its [real-data acceptance results](data/peer-study-results.json) retain rejected hypotheses and the held-out cash period.

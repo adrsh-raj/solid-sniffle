@@ -1,0 +1,50 @@
+[study]
+first = "2019-01-01"
+last = "2021-12-31"
+holdout = "2021-01-01"
+history = 20
+warmup_weeks = 26
+regime_cutoff = 0.01
+decision_weekday = 4
+capital_inr = 1000000
+annual_periods = 52
+effective = "2019-01-01"
+fee_bps = 5
+spread_bps = 3
+impact = 0.5
+stress = 2
+risk_aversion = 8
+forecast_scale = 0.002
+shrinkage = 0.5
+kelly_fraction = 0.25
+risk_free_per_period = 0
+max_sleeve_share = 0.50
+basis = "Research cost and forecast assumptions, per side; uncalibrated to broker fills"
+
+[risk]
+effective = "2019-01-01"
+kill = false
+drawdown_halt = 0.10
+name_cap = 0.20
+sector_cap = 0.35
+gross_cap = 0.70
+weekly_turnover = 1.40
+participation = 0.001
+annual_vol_target = 0.12
+daily_var_cap = 0.02
+
+[hypotheses.momentum]
+mechanism = "Gradual institutional rebalancing may sustain within-industry buying pressure."
+counterparty = "Investors selling liquidity into a persistent parent order."
+feature = "Mean of the last 20 session open-to-close log returns."
+[hypotheses.reversal]
+mechanism = "Temporary liquidity demand may depress a peer's price and then unwind."
+counterparty = "Investors requiring immediate liquidity."
+feature = "Negative last session open-to-close log return."
+[hypotheses.low_vol]
+mechanism = "Leverage-constrained buyers may overpay for more volatile peers."
+counterparty = "Capital seeking higher nominal upside."
+feature = "Negative trailing standard deviation of session open-to-close log returns."
+[review]
+falsifier = "Reject unless held-out stressed net return is positive, rank IC is positive, and net Sharpe beats equal weight; combination must also beat the best constituent."
+min_weeks = 26

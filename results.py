@@ -13,7 +13,7 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-from urllib.parse import urlsplit, unquote, quote
+from urllib.parse import urlsplit, unquote, quote, parse_qs
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
@@ -97,7 +97,7 @@ def fetch_candles(db, keys, start, end):
         raise ValueError(f"Upstox historical candles HTTP {exc.code}: " + " | ".join(details)) from None
 
 
-def market_view(tab):
+def market_view(tab, instrument=None):
     if tab == "nifty200":
         path = STORE / "nifty200.sqlite"
         with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as db:
@@ -109,17 +109,33 @@ def market_view(tab):
     if tab == "upstox":
         path = STORE / "market-replay.sqlite"
         output = []
+        sessions = {}
+        prefix = "https://api.upstox.com/v3/historical-candle/"
+        pattern = prefix + "%"
+        if instrument:
+            pattern = prefix + quote(instrument, safe="") + "/days/1/%"
         with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as db:
-            for url,raw,digest,received in db.execute("SELECT * FROM receipt WHERE url LIKE 'https://api.upstox.com/v3/historical-candle/%' ORDER BY received DESC"):
+            for url,raw,digest,received in db.execute("SELECT url,body,digest,received FROM receipt WHERE url LIKE ? ORDER BY received DESC,url", (pattern,)):
+                key = unquote(urlsplit(url).path.split("/")[3])
+                if instrument and instrument != key:
+                    continue
                 if hashlib.sha256(raw).hexdigest() != digest:
                     raise ValueError("Upstox receipt checksum mismatch")
-                candles = json.loads(raw)["data"]["candles"]
-                ordered = sorted(candles,key=lambda c:c[0])
-                output.append((unquote(urlsplit(url).path.split("/")[3]),ordered[0][0][:10],
-                               ordered[-1][0][:10],len(candles),ordered[-1][4],received))
+                ordered = sorted(json.loads(raw)["data"]["candles"],key=lambda c:c[0])
+                if not ordered:
+                    continue
+                if instrument:
+                    for candle in ordered:
+                        day = candle[0][:10]
+                        sessions.setdefault(day, (day,*candle[1:6]))
+                else:
+                    output.append((key,ordered[0][0][:10],ordered[-1][0][:10],len(ordered),ordered[-1][4],received))
+        if instrument and sessions:
+            return (f"{instrument} · {len(sessions)} saved daily sessions",
+                    ("Session","Open","High","Low","Close","Volume"), [sessions[d] for d in sorted(sessions,reverse=True)])
         if not output:
-            raise ValueError("No saved Upstox candles")
-        return ("Completed historical sessions", ("Instrument","From","Through","Bars","Last close","Received"), output)
+            raise ValueError("No saved Upstox candles" + (f" for {instrument}" if instrument else ""))
+        return ("Select an instrument to inspect its saved daily candles.", ("Instrument","From","Through","Bars","Last close","Received"), output)
     cached = ROOT / "gold-and-usdinr.json"
     if cached.is_file() and cached.stat().st_size:
         archive = json.loads(cached.read_text())
@@ -149,7 +165,7 @@ def market_view(tab):
             ("Settlement date","INR per USD"),fx["marks"])
 
 
-def page(report, tab, source):
+def page(report, tab, source, instrument=None):
     links = " ".join(f'<a href="/{p}" aria-current="{("page" if p == tab else "false")}">{label}</a>'
                      for p,label in MENU.items())
     if tab in ("holdout","development"):
@@ -157,14 +173,20 @@ def page(report, tab, source):
         headers, records = HEADERS, rows(report,tab)
     else:
         try:
-            note, headers, records = market_view(tab)
+            note, headers, records = market_view(tab, instrument)
         except (ValueError, KeyError, IndexError, OSError, sqlite3.Error, TypeError) as exc:
             command = {"nifty200":"python3 results.py --sync-nifty",
                        "upstox":"python3 results.py --fetch 2025-01-01 2025-01-31 'NSE_EQ|INE009A01021'",
                        "commodity":"python3 results.py --sync-archive","currency":"python3 results.py --sync-archive"}[tab]
             note, headers, records = str(exc), ("Load data from the repository root",), [(command,)]
     head = "".join(f"<th>{escape(column)}</th>" for column in headers)
-    body = "".join("<tr>" + "".join(f"<td>{escape(str(cell))}</td>" for cell in row) + "</tr>" for row in records)
+    rendered = []
+    for row in records:
+        cells = [escape(str(value)) for value in row]
+        if tab == "upstox" and headers[0] == "Instrument":
+            cells[0] = f'<a href="/upstox?instrument={quote(str(row[0]), safe="")}">{cells[0]}</a>'
+        rendered.append("<tr>" + "".join(f"<td>{cell}</td>" for cell in cells) + "</tr>")
+    body = "".join(rendered)
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>{MENU[tab]} · Quantdesk</title>
 <style>{STYLE}nav{{flex-wrap:wrap}}</style><header>QUANTDESK<h1>Market research desk</h1></header>
@@ -180,7 +202,8 @@ def serve(report, port, source):
             if tab not in MENU:
                 self.send_error(404)
                 return
-            data = page(report, tab, source).encode()
+            instrument = parse_qs(urlsplit(self.path).query).get("instrument", [None])[0]
+            data = page(report, tab, source, instrument).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))

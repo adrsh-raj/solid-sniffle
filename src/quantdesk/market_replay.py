@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .data import universe
 from .data.credentials import access_token
-from .data.upstox import inspect, instant
+from .data.upstox import NoDailyCandles, inspect, instant
 
 IST = ZoneInfo("Asia/Kolkata")
 # Public archived copies of exchange-format files. Preserve publisher and mirror separately.
@@ -122,20 +122,29 @@ def upstox_report(db, keys, start, end, lookback):
     token = access_token()
     if not token:
         raise ValueError("Run python3 results.py --save-token or set UPSTOX_ACCESS_TOKEN")
+    if lookback < 1:
+        raise ValueError("Lookback must be positive")
     result = {}
     for key in dict.fromkeys(keys):
         segment, separator, identifier = key.partition("|")
         if segment not in ("NSE_EQ","NSE_CD","MCX_FO") or not separator or not identifier:
             raise ValueError("Expected a listed NSE_EQ, NSE_CD or MCX_FO instrument key")
         url = f"https://api.upstox.com/v3/historical-candle/{quote(key,safe='')}/days/1/{end}/{start}"
-        raw, receipt = read_source(db, url, token=token)
+        try:
+            raw, receipt = read_source(db, url, token=token)
+        except NoDailyCandles:
+            result[key] = dict(status="no_candles", observations=0, start=start, end=end)
+            continue
         rows = []
         for c in json.loads(raw)["data"]["candles"]:
             day = instant(c[0]).astimezone(IST).date()
             if not start <= day.isoformat() <= end:
                 raise ValueError("Candle outside requested interval")
             rows.append((day, Decimal(str(c[1])), Decimal(str(c[4])), c[5]))
-        result[key] = dict(receipt=receipt, replay=replay(rows, lookback))
+        if len(rows) < lookback + 2:
+            result[key] = dict(status="short_history", observations=len(rows), receipt=receipt)
+        else:
+            result[key] = dict(receipt=receipt, replay=replay(rows, lookback))
     return result
 
 

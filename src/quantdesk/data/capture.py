@@ -8,6 +8,7 @@ import tempfile
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
+from .credentials import access_token
 from .upstox import inspect
 
 
@@ -19,7 +20,7 @@ def capture(isin, start, end, store, opener=urlopen):
     url=f"https://api.upstox.com/v3/historical-candle/{quote('NSE_EQ|'+isin,safe='')}/days/1/{end}/{start}"
     req=Request(url,headers={'Accept':'application/json','Content-Type':'application/json',
                              'User-Agent':'quantdesk/1.0'})
-    token=os.environ.get('UPSTOX_ACCESS_TOKEN','').strip()
+    token=access_token()
     if token:
         req.add_header('Authorization','Bearer '+token)
     with opener(req,timeout=20) as response:

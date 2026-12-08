@@ -51,7 +51,18 @@ def fetch_candles(db, keys, start, end):
         token = getpass("Upstox access token (saved for future fetches): ").strip()
         credentials.save_token(token)
     try:
-        market_replay.upstox_report(db, keys, start, end, 5)
+        report = market_replay.upstox_report(db, keys, start, end, 5)
+        empty = []
+        for key, item in report.items():
+            if item.get("status") == "no_candles":
+                empty.append(key)
+                print(f"No candles: {key} ({start} to {end})")
+            elif item.get("status") == "short_history":
+                print(f"Short history: {key} ({item['observations']} bars saved)")
+        available = len(report) - len(empty)
+        if not available:
+            raise ValueError(f"No candles available for any of {len(report)} requested instruments")
+        print(f"Upstox receipts ready: {available}/{len(report)} instruments with candles; {len(empty)} empty.")
     except HTTPError as exc:
         with exc:
             raw = exc.read(16384)
@@ -225,7 +236,6 @@ if __name__ == "__main__":
                     args.universe_db = STORE / "nifty200.sqlite"
                     keys = market_replay.selected_keys(args)
                     fetch_candles(db, keys, *args.fetch[:2])
-                    print("Upstox receipts ready")
         path = args.report or ROOT / "peer-pods.json"
         if not path.exists() and (args.report is None or path.name=="peer-pods.json"):
             if args.report:

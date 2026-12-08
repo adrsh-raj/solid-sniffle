@@ -1,10 +1,24 @@
 """Read a saved peer-pod study in the terminal or on localhost."""
 import argparse
+import csv
+import hashlib
+import io
+import sqlite3
+import sys
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, unquote, quote
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "src"))
+from quantdesk.data import universe
+from quantdesk import market_replay
+
+STORE = ROOT / "private-data"
+MENU = {"holdout":"Holdout", "development":"Development", "nifty200":"Nifty 200",
+        "upstox":"Upstox candles", "commodity":"MCX gold", "currency":"NSE currency"}
 
 
 HEADERS = ("Strategy", "Net return", "Max DD", "Sharpe", "Round trips", "Decision")
@@ -27,28 +41,90 @@ def rows(report, phase):
                str(result["symbol_round_trips"]), result.get("decision", "—"))
 
 
-def page(report, phase):
-    links = " ".join(f'<a href="/{p}" aria-current="{("page" if p == phase else "false")}">{p.title()}</a>'
-                     for p in ("development", "holdout"))
-    head = "".join(f"<th>{column}</th>" for column in HEADERS)
-    body = "".join("<tr>" + "".join(f"<td>{escape(cell)}</td>" for cell in row) + "</tr>"
-                   for row in rows(report, phase))
+def market_view(tab):
+    if tab == "nifty200":
+        path = STORE / "nifty200.sqlite"
+        with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as db:
+            out = io.StringIO()
+            universe.export(db, "official", out)
+            members = list(csv.DictReader(io.StringIO(out.getvalue())))
+        return ("Official membership observed " + members[0]["observed_at"],
+                ("Stock", "Industry", "Upstox key"), [(m["symbol"],m["industry"],m["instrument_key"]) for m in members])
+    if tab == "upstox":
+        path = STORE / "market-replay.sqlite"
+        output = []
+        with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as db:
+            for url,raw,digest,received in db.execute("SELECT * FROM receipt WHERE url LIKE 'https://api.upstox.com/v3/historical-candle/%' ORDER BY received DESC"):
+                if hashlib.sha256(raw).hexdigest() != digest:
+                    raise ValueError("Upstox receipt checksum mismatch")
+                candles = json.loads(raw)["data"]["candles"]
+                ordered = sorted(candles,key=lambda c:c[0])
+                output.append((unquote(urlsplit(url).path.split("/")[3]),ordered[0][0][:10],
+                               ordered[-1][0][:10],len(candles),ordered[-1][4],received))
+        if not output:
+            raise ValueError("No saved Upstox candles")
+        return ("Completed historical sessions", ("Instrument","From","Through","Bars","Last close","Received"), output)
+    cached = ROOT / "gold-and-usdinr.json"
+    if cached.is_file() and cached.stat().st_size:
+        archive = json.loads(cached.read_text())
+    else:
+        path = STORE / "market-replay.sqlite"
+        with sqlite3.connect(path.as_uri()+"?mode=ro", uri=True) as db:
+            # Cached archives only. Page views never download or modify source data.
+            def cached_rows(name):
+                repo,rev,file,blob = market_replay.ARCHIVES[name]
+                url = f"https://raw.githubusercontent.com/{repo}/{rev}/{quote(file)}"
+                item = db.execute("SELECT url,body,digest,received FROM receipt WHERE url=?", (url,)).fetchone()
+                if item is None:
+                    raise ValueError("Archive has not been fetched")
+                return item
+            with sqlite3.connect(":memory:") as copy:
+                copy.execute("CREATE TABLE receipt(url TEXT PRIMARY KEY, body BLOB,digest TEXT,received TEXT)")
+                for name in market_replay.ARCHIVES:
+                    copy.execute("INSERT INTO receipt VALUES(?,?,?,?)",cached_rows(name))
+                archive = market_replay.archive_report(copy,None,5)
+    if tab == "commodity":
+        gold = archive["mcx_gold_dec_2025"]
+        return (f"MCX GOLD · Dec 2025 expiry · {gold['first']} to {gold['last']} · {gold['observations']} sessions · historical price points",
+                ("Decision","Session","Open","Close","Points"),
+                [(r["signal_date"],r["session"],r["open"],r["close"],r["points"]) for r in reversed(gold["signals"])])
+    fx = archive["nse_usdinr_aug_2026"]
+    return ("NSE USDINR · Aug 2026 expiry · one long lot settlement change ₹"+fx["one_long_lot_change_inr"],
+            ("Settlement date","INR per USD"),fx["marks"])
+
+
+def page(report, tab, source):
+    links = " ".join(f'<a href="/{p}" aria-current="{("page" if p == tab else "false")}">{label}</a>'
+                     for p,label in MENU.items())
+    if tab in ("holdout","development"):
+        note = f"{source} · {report['sessions']} sessions · {report['trial_count']} trials · net of modelled costs"
+        headers, records = HEADERS, rows(report,tab)
+    else:
+        try:
+            note, headers, records = market_view(tab)
+        except (ValueError, KeyError, IndexError, OSError, sqlite3.Error, TypeError) as exc:
+            command = {"nifty200":"python3 results.py --sync-nifty",
+                       "upstox":"python3 results.py --fetch 2025-01-01 2025-01-31 'NSE_EQ|INE009A01021'",
+                       "commodity":"python3 results.py --sync-archive","currency":"python3 results.py --sync-archive"}[tab]
+            note, headers, records = str(exc), ("Load data from the repository root",), [(command,)]
+    head = "".join(f"<th>{escape(column)}</th>" for column in headers)
+    body = "".join("<tr>" + "".join(f"<td>{escape(str(cell))}</td>" for cell in row) + "</tr>" for row in records)
     return f"""<!doctype html><html lang="en"><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Peer study · Quantdesk</title>
-<style>{STYLE}</style><header>QUANTDESK<h1>Peer strategy results</h1>
-<p>Historical research · {int(report['sessions'])} sessions · {int(report['trial_count'])} trials</p></header>
-<nav>{links}</nav><h2>{phase.title()}</h2><section><table><thead><tr>{head}</tr></thead>
-<tbody>{body}</tbody></table></section><footer>Net of modelled costs · DD = drawdown · — = unavailable</footer></html>"""
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>{MENU[tab]} · Quantdesk</title>
+<style>{STYLE}nav{{flex-wrap:wrap}}</style><header>QUANTDESK<h1>Market research desk</h1></header>
+<nav>{links}</nav><h2>{MENU[tab]}</h2><p>{escape(note)}</p><section><table><thead><tr>{head}</tr></thead>
+<tbody>{body}</tbody></table></section></html>"""
 
 
-def serve(report, port):
+def serve(report, port, source):
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path not in ("/", "/development", "/holdout"):
+            tab = path.removeprefix("/") or "holdout"
+            if tab not in MENU:
                 self.send_error(404)
                 return
-            data = page(report, "development" if path == "/development" else "holdout").encode()
+            data = page(report, tab, source).encode()
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(data)))
@@ -64,12 +140,44 @@ def serve(report, port):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", type=Path, default=Path(__file__).resolve().parent / "data/peer-study-results.json")
+    parser.add_argument("--report", type=Path, default=None)
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--sync-nifty", action="store_true")
+    parser.add_argument("--sync-archive", action="store_true")
+    parser.add_argument("--fetch", nargs="+", metavar="ARG", help="START END KEY [KEY ...] using Upstox")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--industry", help="Fetch this industry from your official Nifty 200 snapshot")
+    group.add_argument("--nifty200", action="store_true", help="Fetch your official Nifty 200 basket")
     args = parser.parse_args()
+    if (args.industry or args.nifty200) and not args.fetch:
+        parser.error("Use --fetch START END with a basket selector")
     try:
-        report = json.loads(args.report.read_text())
+        STORE.mkdir(exist_ok=True)
+        if args.sync_nifty:
+            with universe.connect(STORE / "nifty200.sqlite") as db:
+                print("Nifty 200:", universe.sync(db,"official"))
+        if args.sync_archive or args.fetch:
+            with sqlite3.connect(STORE / "market-replay.sqlite") as db:
+                db.execute("CREATE TABLE IF NOT EXISTS receipt(url TEXT PRIMARY KEY, body BLOB,digest TEXT,received TEXT)")
+                if args.sync_archive:
+                    market_replay.archive_report(db,None,5)
+                    print("Commodity and currency archive ready")
+                if args.fetch:
+                    if len(args.fetch)<2:
+                        parser.error("--fetch requires START END KEY [KEY ...]")
+                    args.keys = args.fetch[2:]
+                    args.universe_db = STORE / "nifty200.sqlite"
+                    keys = market_replay.selected_keys(args)
+                    market_replay.upstox_report(db,keys,*args.fetch[:2],5)
+                    print("Upstox receipts ready")
+        path = args.report or ROOT / "peer-pods.json"
+        if not path.exists() and (args.report is None or path.name=="peer-pods.json"):
+            if args.report:
+                print(f"{path} missing; displaying bundled study.")
+            path = ROOT / "data/peer-study-results.json"
+        print(f"Historical study: {path.name}")
+        report = json.loads(path.read_text())
         for phase in ("development", "holdout"):
             records = [HEADERS, *rows(report, phase)]
             widths = list(map(lambda column: max(map(len, column)), zip(*records)))
@@ -77,6 +185,6 @@ if __name__ == "__main__":
             for record in records:
                 print("  ".join(text.ljust(width) for text, width in zip(record, widths)))
         if args.serve:
-            serve(report, args.port)
-    except (ValueError, KeyError, TypeError, OSError) as exc:
+            serve(report, args.port, path.name)
+    except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
         parser.exit(1, f"Cannot display peer study: {exc}\n")

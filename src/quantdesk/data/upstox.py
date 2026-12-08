@@ -28,13 +28,22 @@ class Snapshot:
         return self.sessions
 
 
+class NoDailyCandles(ValueError):
+    """Successful provider response containing an empty candle list."""
+
+
 def inspect(raw, received_at):
     received = instant(received_at)
     payload = json.loads(raw)
     if payload.get("status") != "success":
         raise ValueError("Unsuccessful Upstox response")
+    candles = payload["data"]["candles"]
+    if not isinstance(candles, list):
+        raise ValueError("Expected a daily candle list")
+    if not candles:
+        raise NoDailyCandles("Empty daily response")
     days = set()
-    for candle in payload["data"]["candles"]:
+    for candle in candles:
         stamp = instant(candle[0])
         day = stamp.astimezone(ZoneInfo("Asia/Kolkata")).date()
         o, h, l, c = map(float, candle[1:5])
@@ -45,8 +54,6 @@ def inspect(raw, received_at):
         if day in days or stamp > received:
             raise ValueError("Duplicate session or future candle")
         days.add(day)
-    if not days:
-        raise ValueError("Empty daily response")
     return Snapshot(received, hashlib.sha256(raw).hexdigest(), tuple(sorted(days)))
 
 

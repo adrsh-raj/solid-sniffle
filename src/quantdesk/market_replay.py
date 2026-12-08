@@ -16,6 +16,7 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 from .data import universe
+from .data.credentials import access_token
 from .data.upstox import inspect, instant
 
 IST = ZoneInfo("Asia/Kolkata")
@@ -118,9 +119,9 @@ def archive_report(db, folder, lookback):
 def upstox_report(db, keys, start, end, lookback):
     if not date.fromisoformat(start) <= date.fromisoformat(end) < datetime.now(IST).date():
         raise ValueError("Supply a completed date range")
-    token = os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip()
+    token = access_token()
     if not token:
-        raise ValueError("Set UPSTOX_ACCESS_TOKEN in your local environment")
+        raise ValueError("Run python3 results.py --save-token or set UPSTOX_ACCESS_TOKEN")
     result = {}
     for key in dict.fromkeys(keys):
         segment, separator, identifier = key.partition("|")

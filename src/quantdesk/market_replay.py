@@ -41,6 +41,8 @@ def read_source(db, url, token=None, local=None, blob=None):
         else:
             headers = {"Accept": "application/json" if token else "*/*"}
             if token:
+                headers["User-Agent"] = "quantdesk/1.0"
+                headers["Content-Type"] = "application/json"
                 headers["Authorization"] = "Bearer " + token
             with urlopen(Request(url, headers=headers), timeout=20) as response:
                 raw = response.read(16_000_001)

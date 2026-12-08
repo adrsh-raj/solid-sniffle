@@ -60,21 +60,29 @@ def fetch_candles(db, keys, start, end):
         except (UnicodeDecodeError, ValueError):
             payload = None
         details = []
-        errors = payload.get("errors") if isinstance(payload, dict) else None
-        if isinstance(errors, list):
-            for item in errors[:3]:
+        if isinstance(payload, dict):
+            errors = payload.get("errors")
+            items = [payload] + (errors[:3] if isinstance(errors, list) else [])
+            for item in items:
                 if not isinstance(item, dict):
                     continue
                 code = str(item.get("errorCode") or item.get("error_code") or "")
-                if re.fullmatch(r"UDAPI[0-9]+", code):
-                    message = str(item.get("message") or "")
+                message = item.get("message") or item.get("error_description") or item.get("error")
+                parts = [code] if re.fullmatch(r"UDAPI[0-9]+", code) else []
+                if isinstance(message, str) and message.strip():
                     if token:
                         message = message.replace(token, "[redacted]")
                     message = re.sub(r"[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[redacted]", message)
-                    details.append(code + " " + ascii(" ".join(message.split())[:220]))
+                    parts.append(ascii(" ".join(message.split())[:220]))
+                if parts:
+                    details.append(" ".join(parts))
         if not details:
             kind = "JSON" if payload is not None else ("non-JSON" if raw.strip() else "empty")
             details.append(f"{kind} response without an Upstox error code; cause unconfirmed")
+        for header in ("x-request-id", "x-amzn-requestid", "cf-ray"):
+            value = (exc.headers or {}).get(header, "")
+            if re.fullmatch(r"[a-zA-Z0-9:-]{6,100}",value) and value != token:
+                details.append(f"{header}={value}")
         raise ValueError(f"Upstox historical candles HTTP {exc.code}: " + " | ".join(details)) from None
 
 

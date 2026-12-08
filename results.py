@@ -17,7 +17,7 @@ from urllib.parse import urlsplit, unquote, quote
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT / "src"))
-from quantdesk.data import universe
+from quantdesk.data import credentials, universe
 from quantdesk import market_replay
 
 STORE = ROOT / "private-data"
@@ -46,10 +46,10 @@ def rows(report, phase):
 
 
 def fetch_candles(db, keys, start, end):
-    token = os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip()
+    token = credentials.access_token()
     if not token and sys.stdin.isatty():
-        token = getpass("Upstox access token: ").strip()
-        os.environ["UPSTOX_ACCESS_TOKEN"] = token
+        token = getpass("Upstox access token (saved for future fetches): ").strip()
+        credentials.save_token(token)
     try:
         market_replay.upstox_report(db, keys, start, end, 5)
     except HTTPError as exc:
@@ -194,10 +194,20 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--industry", help="Fetch this industry from your official Nifty 200 snapshot")
     group.add_argument("--nifty200", action="store_true", help="Fetch your official Nifty 200 basket")
+    parser.add_argument("--save-token", action="store_true", help="Save or replace your private Upstox token")
     args = parser.parse_args()
     if (args.industry or args.nifty200) and not args.fetch:
         parser.error("Use --fetch START END with a basket selector")
     try:
+        if args.save_token:
+            if not sys.stdin.isatty():
+                parser.error("--save-token requires an interactive terminal")
+            credentials.save_token(getpass("Upstox access token (hidden): "))
+            print("Upstox token saved for this user.")
+            if os.environ.get("UPSTOX_ACCESS_TOKEN"):
+                print("The current shell environment overrides the saved token. Use unset UPSTOX_ACCESS_TOKEN to use the saved value.")
+            if not any((args.fetch,args.sync_nifty,args.sync_archive,args.serve)):
+                sys.exit(0)
         STORE.mkdir(exist_ok=True)
         if args.sync_nifty:
             with universe.connect(STORE / "nifty200.sqlite") as db:

@@ -1,6 +1,10 @@
 """Read a saved peer-pod study in the terminal or on localhost."""
 import argparse
 import csv
+from getpass import getpass
+import os
+import re
+from urllib.error import HTTPError
 import hashlib
 import io
 import sqlite3
@@ -39,6 +43,39 @@ def rows(report, phase):
         yield (name.replace("_", " ").title(), f'{result["net_return"]:.2%}',
                f'{result["max_drawdown"]:.2%}', "—" if sharpe is None else f"{sharpe:.2f}",
                str(result["symbol_round_trips"]), result.get("decision", "—"))
+
+
+def fetch_candles(db, keys, start, end):
+    token = os.environ.get("UPSTOX_ACCESS_TOKEN", "").strip()
+    if not token and sys.stdin.isatty():
+        token = getpass("Upstox access token: ").strip()
+        os.environ["UPSTOX_ACCESS_TOKEN"] = token
+    try:
+        market_replay.upstox_report(db, keys, start, end, 5)
+    except HTTPError as exc:
+        with exc:
+            raw = exc.read(16384)
+        try:
+            payload = json.loads(raw)
+        except (UnicodeDecodeError, ValueError):
+            payload = None
+        details = []
+        errors = payload.get("errors") if isinstance(payload, dict) else None
+        if isinstance(errors, list):
+            for item in errors[:3]:
+                if not isinstance(item, dict):
+                    continue
+                code = str(item.get("errorCode") or item.get("error_code") or "")
+                if re.fullmatch(r"UDAPI[0-9]+", code):
+                    message = str(item.get("message") or "")
+                    if token:
+                        message = message.replace(token, "[redacted]")
+                    message = re.sub(r"[A-Za-z0-9_-]{15,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[redacted]", message)
+                    details.append(code + " " + ascii(" ".join(message.split())[:220]))
+        if not details:
+            kind = "JSON" if payload is not None else ("non-JSON" if raw.strip() else "empty")
+            details.append(f"{kind} response without an Upstox error code; cause unconfirmed")
+        raise ValueError(f"Upstox historical candles HTTP {exc.code}: " + " | ".join(details)) from None
 
 
 def market_view(tab):
@@ -169,7 +206,7 @@ if __name__ == "__main__":
                     args.keys = args.fetch[2:]
                     args.universe_db = STORE / "nifty200.sqlite"
                     keys = market_replay.selected_keys(args)
-                    market_replay.upstox_report(db,keys,*args.fetch[:2],5)
+                    fetch_candles(db, keys, *args.fetch[:2])
                     print("Upstox receipts ready")
         path = args.report or ROOT / "peer-pods.json"
         if not path.exists() and (args.report is None or path.name=="peer-pods.json"):
@@ -187,4 +224,4 @@ if __name__ == "__main__":
         if args.serve:
             serve(report, args.port, path.name)
     except (ValueError, KeyError, TypeError, OSError, sqlite3.Error) as exc:
-        parser.exit(1, f"Cannot display peer study: {exc}\n")
+        parser.exit(1, f"Quantdesk: {exc}\n")

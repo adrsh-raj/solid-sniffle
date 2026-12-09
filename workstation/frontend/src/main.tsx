@@ -1,0 +1,644 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { create } from "zustand";
+import * as echarts from "echarts";
+import {
+  useReactTable,
+  getCoreRowModel,
+  getSortedRowModel,
+  flexRender,
+  ColumnDef,
+  SortingState,
+} from "@tanstack/react-table";
+import { useVirtualizer } from "@tanstack/react-virtual";
+import "./style.css";
+
+type Dataset = {
+  id: string;
+  name: string;
+  symbols: string[];
+  synthetic: boolean;
+  rows: number;
+  adjustment: string;
+  has_actions?: boolean;
+  quality: Record<string, string | number>;
+};
+type Row = Record<string, string | number | null>;
+type Run = {
+  id: string;
+  config: {
+    dataset: string;
+    symbol: string;
+    params: { fast: number; slow: number };
+  };
+  synthetic: boolean;
+  ledger: Row[];
+  fills: Row[];
+  actions: Row[];
+  metrics: Record<string, number>;
+  trial_count: number;
+};
+const useDesk = create<{ run: Run | null; setRun: (r: Run) => void }>(
+  (set) => ({ run: null, setRun: (run) => set({ run }) }),
+);
+const fmt = (n: number) =>
+  n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+async function api(path: string, options?: RequestInit) {
+  const res = await fetch("/api/" + path, options);
+  const body = await res.json();
+  if (!res.ok)
+    throw Error(
+      typeof body.detail === "string"
+        ? body.detail
+        : JSON.stringify(body.detail),
+    );
+  return body;
+}
+function Grid({ rows, select }: { rows: Row[]; select: (n: number) => void }) {
+  const parent = useRef<HTMLDivElement>(null);
+  const [sorting, setSorting] = useState<SortingState>([]);
+  const cols = React.useMemo<ColumnDef<Row>[]>(
+    () =>
+      Object.keys(rows[0] || {}).map((k) => ({
+        accessorKey: k,
+        header: k,
+        cell: (ctx) => {
+          const value = ctx.getValue();
+          return typeof value === "number" ? fmt(value) : String(value ?? "—");
+        },
+      })),
+    [rows],
+  );
+  const table = useReactTable({
+    data: rows,
+    columns: cols,
+    getCoreRowModel: getCoreRowModel(),
+    getSortedRowModel: getSortedRowModel(),
+    state: { sorting },
+    onSortingChange: setSorting,
+  });
+  const ordered = table.getRowModel().rows;
+  const virtual = useVirtualizer({
+    count: ordered.length,
+    getScrollElement: () => parent.current,
+    estimateSize: () => 29,
+    overscan: 8,
+  });
+  const items = virtual.getVirtualItems();
+  return (
+    <div className="gridbox" ref={parent}>
+      <table>
+        <thead>
+          <tr>
+            {table.getFlatHeaders().map((h) => (
+              <th key={h.id}>
+                <button onClick={h.column.getToggleSortingHandler()}>
+                  {h.id}{" "}
+                  {h.column.getIsSorted() === "desc"
+                    ? "↓"
+                    : h.column.getIsSorted() === "asc"
+                      ? "↑"
+                      : ""}
+                </button>
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          <tr style={{ height: items[0]?.start ?? 0 }} />
+          {items.map((i) => {
+            const r = ordered[i.index];
+            return (
+              <tr
+                key={r.id}
+                onClick={() =>
+                  select(Number(r.original.fill_bar ?? r.original.bar))
+                }
+              >
+                {r.getVisibleCells().map((c) => (
+                  <td key={c.id}>
+                    {flexRender(c.column.columnDef.cell, c.getContext())}
+                  </td>
+                ))}
+              </tr>
+            );
+          })}
+          <tr
+            style={{
+              height: virtual.getTotalSize() - (items.at(-1)?.end ?? 0),
+            }}
+          />
+        </tbody>
+      </table>
+      {!rows.length && <p>No fills for these parameters.</p>}
+    </div>
+  );
+}
+function Chart({
+  run,
+  bar,
+  view,
+}: {
+  run: Run;
+  bar: number | null;
+  view: string;
+}) {
+  const div = useRef<HTMLDivElement>(null),
+    chart = useRef<echarts.ECharts>();
+  useEffect(() => {
+    const instance = echarts.init(div.current!, undefined, {
+      renderer: "canvas",
+    });
+    chart.current = instance;
+    const rows = run.ledger,
+      dates = rows.map((r) => String(r.timestamp));
+    const line = (name: string, key: string, color: string) => ({
+      type: "line",
+      name,
+      data: rows.map((r) => r[key]),
+      showSymbol: false,
+      lineStyle: { color, width: 2 },
+      itemStyle: { color },
+    });
+    const series =
+      view === "Price"
+        ? [
+            {
+              type: "candlestick",
+              name: "OHLC",
+              data: rows.map((r) => [r.open, r.close, r.low, r.high]),
+              itemStyle: {
+                color: "#55d5ac",
+                color0: "#ef8184",
+                borderColor: "#55d5ac",
+                borderColor0: "#ef8184",
+              },
+              markPoint: {
+                symbolSize: 22,
+                data: run.fills.map((f) => ({
+                  coord: [String(f.timestamp), f.price],
+                  value: f.side === "BUY" ? "B" : "S",
+                  itemStyle: {
+                    color: f.side === "BUY" ? "#75e6b2" : "#ffa266",
+                  },
+                })),
+              },
+            },
+            line("Fast MA", "fast", "#ffc168"),
+            line("Slow MA", "slow", "#80a8f1"),
+          ]
+        : [
+            line(
+              view,
+              view === "Equity" ? "equity" : "drawdown",
+              view === "Equity" ? "#63d4bf" : "#ed956a",
+            ),
+          ];
+    instance.setOption({
+      animation: false,
+      backgroundColor: "transparent",
+      textStyle: { color: "#bac5cb" },
+      grid: { left: 78, right: 22, top: 20, bottom: 64 },
+      tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
+      xAxis: {
+        type: "category",
+        data: dates,
+        axisLabel: { formatter: (s: string) => s.slice(0, 10) },
+      },
+      yAxis: {
+        type: "value",
+        scale: true,
+        axisLabel: {
+          formatter: (n: number) =>
+            view === "Drawdown" ? fmt(n * 100) + "%" : fmt(n),
+        },
+        splitLine: { lineStyle: { color: "#253039" } },
+      },
+      dataZoom: [{ type: "inside" }, { type: "slider", height: 16, bottom: 8 }],
+      series,
+    });
+    const observer = new ResizeObserver(() => instance.resize());
+    observer.observe(div.current!);
+    return () => {
+      observer.disconnect();
+      instance.dispose();
+    };
+  }, [run, view]);
+  useEffect(() => {
+    if (bar !== null) {
+      const c = chart.current;
+      c?.dispatchAction({
+        type: "dataZoom",
+        startValue: Math.max(0, bar - 12),
+        endValue: Math.min(run.ledger.length - 1, bar + 12),
+      });
+      c?.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: bar });
+    }
+  }, [bar, view, run]);
+  return <div className="chart" ref={div} />;
+}
+const fields = [
+  "timestamp",
+  "symbol",
+  "open",
+  "high",
+  "low",
+  "close",
+  "volume",
+  "bid",
+  "ask",
+  "oi",
+  "share_multiplier",
+  "dividend",
+];
+function Importer({
+  done,
+  fail,
+}: {
+  done: (d: Dataset) => void;
+  fail: (s: string) => void;
+}) {
+  const [file, setFile] = useState<File>(),
+    [calendar, setCalendar] = useState<File>(),
+    [cols, setCols] = useState<string[]>([]),
+    [sample, setSample] = useState<Row[]>([]),
+    [map, setMap] = useState<Record<string, string>>({}),
+    [adj, setAdj] = useState("unknown"),
+    [synthetic, setSynthetic] = useState(false);
+  async function choose(f?: File) {
+    if (!f) return;
+    setCols([]);
+    setFile(f);
+    const form = new FormData();
+    form.append("file", f);
+    try {
+      const p = await api("preview", { method: "POST", body: form });
+      setCols(p.columns);
+      setSample(p.sample);
+      setMap(
+        Object.fromEntries(
+          fields.map((k) => [
+            k,
+            p.columns.find((c: string) => c.toLowerCase() === k) || "",
+          ]),
+        ),
+      );
+    } catch (e) {
+      fail(String(e));
+    }
+  }
+  async function save() {
+    if (!file) return;
+    const form = new FormData();
+    form.append("file", file);
+    form.append(
+      "mapping",
+      JSON.stringify(
+        Object.fromEntries(Object.entries(map).filter(([, v]) => v)),
+      ),
+    );
+    if (calendar) form.append("calendar", calendar);
+    form.append("adjustment", adj);
+    form.append("synthetic", String(synthetic));
+    try {
+      done(await api("datasets", { method: "POST", body: form }));
+      setCols([]);
+    } catch (e) {
+      fail(String(e));
+    }
+  }
+  return (
+    <details>
+      <summary>Import CSV / Parquet</summary>
+      <label
+        className="drop"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          choose(e.dataTransfer.files[0]);
+        }}
+      >
+        Drop bars or choose file
+        <input
+          type="file"
+          accept=".csv,.parquet"
+          onChange={(e) => choose(e.target.files?.[0])}
+        />
+      </label>
+      {cols.length > 0 && (
+        <>
+          <pre>{JSON.stringify(sample[0], null, 2)}</pre>
+          {fields.map((k) => (
+            <label key={k}>
+              {k}
+              <select
+                value={map[k]}
+                onChange={(e) => setMap({ ...map, [k]: e.target.value })}
+              >
+                <option value="">Select column</option>
+                {cols.map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+          ))}
+          <label>
+            Adjustment
+            <select value={adj} onChange={(e) => setAdj(e.target.value)}>
+              {["unknown", "raw", "vendor-adjusted"].map((v) => (
+                <option key={v}>{v}</option>
+              ))}
+            </select>
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={synthetic}
+              onChange={(e) => setSynthetic(e.target.checked)}
+            />{" "}
+            Synthetic source
+          </label>
+          <label>
+            Trading calendar (optional CSV with date column)
+            <input
+              type="file"
+              accept=".csv"
+              onChange={(e) => setCalendar(e.target.files?.[0])}
+            />
+          </label>
+          <button onClick={save}>Import dataset</button>
+        </>
+      )}
+    </details>
+  );
+}
+const metrics = [
+  ["total_return", "Gross return", "Final equity / starting capital − 1"],
+  [
+    "gross_pnl",
+    "Gross P&L",
+    "Final cash + shares × last close − starting capital",
+  ],
+  [
+    "max_drawdown",
+    "Max drawdown",
+    "Largest 1 − equity / running peak, including starting capital",
+  ],
+  ["exposure", "Exposure", "Bars held at close / total bars"],
+];
+function App() {
+  const [ds, setDs] = useState<Dataset[]>([]),
+    [id, setId] = useState(""),
+    [symbol, setSymbol] = useState(""),
+    [fast, setFast] = useState(5),
+    [slow, setSlow] = useState(20),
+    [capital, setCapital] = useState(100000),
+    [adjusted, setAdjusted] = useState(false),
+    [mode, setMode] = useState("vectorised"),
+    [busy, setBusy] = useState(false),
+    [err, fail] = useState(""),
+    [view, setView] = useState("Equity"),
+    [blot, setBlot] = useState(false),
+    [bar, setBar] = useState<number | null>(null);
+  const { run, setRun } = useDesk(),
+    d = ds.find((x) => x.id === id);
+  function pick(x: Dataset) {
+    setAdjusted(!!x.has_actions);
+    setId(x.id);
+    setSymbol(x.symbols[0]);
+  }
+  async function execute(x: string, s: string) {
+    setBusy(true);
+    fail("");
+    try {
+      const r = await api("runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: x,
+          symbol: s,
+          params: { fast, slow },
+          capital,
+          mode,
+          adjusted,
+        }),
+      });
+      setRun(r);
+      setBar(null);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    api("datasets")
+      .then((list: Dataset[]) => {
+        setDs(list);
+        const initial = list.find((x) => x.synthetic) || list[0];
+        if (initial) pick(initial);
+      })
+      .catch((e) => fail(String(e)));
+  }, []);
+  return (
+    <>
+      <header>
+        <strong>QuantDesk</strong>
+        <span>Research workstation</span>
+        <span className="ml-auto">LOCAL / PAPER</span>
+      </header>
+      <main>
+        <aside>
+          <h2>Data manager</h2>
+          <label>
+            Dataset
+            <select
+              value={id}
+              onChange={(e) => pick(ds.find((x) => x.id === e.target.value)!)}
+            >
+              {ds.map((x) => (
+                <option key={x.id} value={x.id}>
+                  {x.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Importer
+            done={(x) => {
+              setDs((old) => [...old.filter((y) => y.id !== x.id), x]);
+              pick(x);
+              fail("");
+            }}
+            fail={fail}
+          />
+          {d && (
+            <details>
+              <summary>Quality · {fmt(d.rows)} bars</summary>
+              <dl>
+                {Object.entries({
+                  ...d.quality,
+                  adjustment: d.adjustment,
+                  sha256: d.id,
+                }).map(([k, v]) => (
+                  <React.Fragment key={k}>
+                    <dt>{k}</dt>
+                    <dd>{v}</dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            </details>
+          )}
+          <h2>MA crossover</h2>
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              execute(id, symbol);
+            }}
+          >
+            <label>
+              Symbol
+              <select
+                value={symbol}
+                onChange={(e) => setSymbol(e.target.value)}
+              >
+                {d?.symbols.map((s) => <option key={s}>{s}</option>)}
+              </select>
+            </label>
+            {(
+              [
+                ["Fast bars", fast, setFast],
+                ["Slow bars", slow, setSlow],
+                ["Capital · INR", capital, setCapital],
+              ] as const
+            ).map(([label, v, f]) => (
+              <label key={label}>
+                {label}
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  value={v}
+                  onChange={(e) => f(Number(e.target.value))}
+                />
+              </label>
+            ))}
+            <label>
+              Signal engine
+              <select value={mode} onChange={(e) => setMode(e.target.value)}>
+                <option>vectorised</option>
+                <option>event</option>
+              </select>
+            </label>
+            {d?.has_actions && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={adjusted}
+                  onChange={(e) => setAdjusted(e.target.checked)}
+                />{" "}
+                Apply split, bonus and dividend data
+              </label>
+            )}
+            <button className="primary" disabled={!id || busy}>
+              {busy ? "Running…" : "Run backtest ↵"}
+            </button>
+          </form>
+        </aside>
+        <article>
+          {err && <p role="alert">{err}</p>}
+          {!run ? (
+            <section>
+              <h1>Backtest detail</h1>
+              <p>
+                Select a dataset and run MA crossover to inspect the equity
+                curve and fill ledger.
+              </p>
+            </section>
+          ) : (
+            <>
+              <section>
+                <small>
+                  {run.synthetic ? "SYNTHETIC DEMO" : "IMPORTED DATA"} ·
+                  HISTORICAL REPLAY
+                </small>
+                <h1>
+                  {run.config.symbol} <em>/</em> MA crossover
+                </h1>
+                <p>
+                  {run.config.params.fast} / {run.config.params.slow} bars ·
+                  Next-open fills · Trials {run.trial_count}
+                </p>
+                <p className="warn">
+                  Gross simulation · zero fees and slippage · historical
+                  outcomes
+                </p>
+                <div className="metrics">
+                  {metrics.map(([k, n, f]) => (
+                    <div title={f} key={k}>
+                      <small>{n}</small>
+                      <b>
+                        {k === "gross_pnl"
+                          ? "₹" + fmt(run.metrics[k])
+                          : fmt(run.metrics[k] * 100) + "%"}
+                      </b>
+                    </div>
+                  ))}
+                </div>
+              </section>
+              <section>
+                <nav>
+                  {["Equity", "Drawdown", "Price"].map((s) => (
+                    <button
+                      aria-pressed={view === s}
+                      key={s}
+                      onClick={() => setView(s)}
+                    >
+                      {s}
+                    </button>
+                  ))}
+                </nav>
+                <Chart run={run} view={view} bar={bar} />
+              </section>
+              <section>
+                <nav>
+                  <button aria-pressed={!blot} onClick={() => setBlot(false)}>
+                    Fills ({run.fills.length})
+                  </button>
+                  <button aria-pressed={blot} onClick={() => setBlot(true)}>
+                    Bar ledger ({run.ledger.length})
+                  </button>
+                  <a href={"/api/runs/" + run.id} download="quantdesk-run.json">
+                    Export JSON ↓
+                  </a>
+                </nav>
+                <Grid
+                  rows={blot ? run.ledger : run.fills}
+                  select={(n) => {
+                    setBar(n);
+                    setView("Price");
+                  }}
+                />
+              </section>
+              {run.actions.length > 0 && (
+                <section>
+                  <h2>Corporate actions</h2>
+                  <Grid
+                    rows={run.actions}
+                    select={(n) => {
+                      setBar(n);
+                      setView("Price");
+                    }}
+                  />
+                </section>
+              )}
+              <footer>
+                Run {run.id} · Dataset {run.config.dataset}
+              </footer>
+            </>
+          )}
+        </article>
+      </main>
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

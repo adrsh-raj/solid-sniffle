@@ -1,5 +1,10 @@
 # Quantdesk
 
+## QuantDesk research workstation
+
+Run `make workstation` and open http://127.0.0.1:8767. Import CSV, Parquet or saved Upstox bars, run a next-open MA crossover and inspect each fill against the bar ledger. Setup, architecture, assumptions and milestone scope are in [the workstation guide](workstation/README.md).
+
+
 Quantdesk is an Indian multi-asset research platform under development. The runnable mandate is long-only Nifty 200 equities with weekly rebalancing. The architecture also covers individual equities, industry and custom groups, MCX commodity contracts and NSE currency derivatives. Upstox supplies supported price feeds. The architecture lists the exchange and benchmark sources for each segment.
 
 - [Multi-strategy peer study, real-data acceptance and results](data/peer-pods.md)

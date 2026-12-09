@@ -56,6 +56,7 @@ def snapshot(
     segment: str = "NSE_EQ",
     frequency: str = "1d",
     calendar_id: str | None = None,
+    require_verified_calendar: bool = False,
     deduplicate_identical: bool = False,
     raw_sha256: str | None = None,
 ) -> dict[str, Any]:
@@ -65,6 +66,8 @@ def snapshot(
         adjustment,
         sessions=sessions,
         calendar_id=calendar_id,
+        require_verified_calendar=require_verified_calendar,
+        root=ROOT,
         deduplicate_identical=deduplicate_identical,
     )
     encoded = bars.to_csv(

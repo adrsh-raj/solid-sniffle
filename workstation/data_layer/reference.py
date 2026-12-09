@@ -360,7 +360,21 @@ def compute_capability_matrix(
         custom_avail_row = db.execute(
             "SELECT payload_json FROM reference_configs WHERE key='optional_datasets'"
         ).fetchone()
+        cap_rows = db.execute(
+            "SELECT dataset_key, status, provenance_json, available_at, coverage_start, coverage_end, verification_status FROM dataset_capabilities"
+        ).fetchall()
     custom_avail = json.loads(custom_avail_row[0]) if custom_avail_row else {}
+    cap_table = {
+        r[0]: {
+            "status": r[1],
+            "provenance": json.loads(r[2]) if r[2] else {},
+            "available_at": r[3],
+            "coverage_start": r[4],
+            "coverage_end": r[5],
+            "verification_status": r[6],
+        }
+        for r in cap_rows
+    }
 
     has_dataset_actions = bool(dataset_meta and dataset_meta.get("has_actions"))
     has_oi = bool(dataset_meta and dataset_meta.get("has_oi"))
@@ -377,8 +391,10 @@ def compute_capability_matrix(
         else:
             avail = bool(custom_avail.get(key))
 
+        reg_entry = cap_table.get(key, {})
+        detail = custom_avail.get(key)
+        prov = reg_entry.get("provenance") or (detail if isinstance(detail, dict) else {})
         if avail:
-            detail = custom_avail.get(key)
             extra_msg = ""
             if isinstance(detail, dict):
                 src = detail.get("source")
@@ -389,11 +405,21 @@ def compute_capability_matrix(
                     parts.append("pit_filing_timestamp_verified=False")
                 if parts:
                     extra_msg = " (" + "; ".join(parts) + ")"
+            verif = reg_entry.get("verification_status") or (
+                "UNVERIFIED_PIT"
+                if isinstance(detail, dict) and detail.get("pit_filing_timestamp_verified") is False
+                else "VERIFIED"
+            )
             matrix.append({
                 "dataset_key": key,
                 "status": "AVAILABLE",
                 "missing_fields": [],
                 "missing_dates": [],
+                "verification_status": verif,
+                "provenance": prov,
+                "available_at": reg_entry.get("available_at") or (detail.get("ingested_at") if isinstance(detail, dict) else None),
+                "coverage_start": reg_entry.get("coverage_start") or (detail.get("start") if isinstance(detail, dict) else None),
+                "coverage_end": reg_entry.get("coverage_end") or (detail.get("end") if isinstance(detail, dict) else None),
                 "message": f"{key} loaded and ready.{extra_msg}",
             })
         else:
@@ -407,6 +433,11 @@ def compute_capability_matrix(
                 "status": "NEEDS DATA",
                 "missing_fields": required_fields,
                 "missing_dates": ["all"],
+                "verification_status": "UNVERIFIED",
+                "provenance": prov,
+                "available_at": None,
+                "coverage_start": None,
+                "coverage_end": None,
                 "message": f"NEEDS DATA: {key}{extra}",
             })
     return matrix

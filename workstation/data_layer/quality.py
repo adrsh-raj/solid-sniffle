@@ -1,6 +1,7 @@
 """Bar validation, duplicate conflict detection, stale-price & outlier diagnostics."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -29,6 +30,8 @@ def validate_and_inspect_bars(
     *,
     sessions: pd.DataFrame | None = None,
     calendar_id: str | None = None,
+    require_verified_calendar: bool = False,
+    root: Path | None = None,
     deduplicate_identical: bool = False,
     outlier_sigma: float = 5.0,
 ) -> tuple[pd.DataFrame, dict[str, Any], bool, bool, list[str]]:
@@ -196,7 +199,11 @@ def validate_and_inspect_bars(
             unexplained_outliers += int(unexplained_big.sum())
 
     cal_info = evaluate_sessions_against_calendar(
-        bars, sessions=sessions, calendar_id=calendar_id
+        bars,
+        sessions=sessions,
+        calendar_id=calendar_id,
+        require_verified_calendar=require_verified_calendar,
+        root=root,
     )
 
     quality = {

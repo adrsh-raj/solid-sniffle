@@ -1,13 +1,15 @@
 """Upstox API institutional adapters: live holidays, brokerage calibration, India VIX, corporate actions, fundamentals, intraday bars, and expired-F&O probe."""
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
 import re
 import sqlite3
+import threading
 import time
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote
@@ -50,6 +52,21 @@ def _get_token(required: bool = True) -> str:
     return tok
 
 
+_RATE_LOCK = threading.Lock()
+_LAST_REQUEST_TS = 0.0
+_MIN_REQUEST_GAP = 0.35
+
+
+def _throttle() -> None:
+    global _LAST_REQUEST_TS
+    with _RATE_LOCK:
+        now = time.monotonic()
+        wait = _MIN_REQUEST_GAP - (now - _LAST_REQUEST_TS)
+        if wait > 0:
+            time.sleep(wait)
+        _LAST_REQUEST_TS = time.monotonic()
+
+
 def _upstox_get(
     path: str,
     *,
@@ -68,7 +85,11 @@ def _upstox_get(
             if attempt > 0:
                 time.sleep(0.35 * (2**attempt))
             try:
+                _throttle()
                 resp = client.get(url, headers=headers, params=params)
+                if resp.status_code in (401, 403):
+                    # Fail fast on auth/entitlement errors; never hammer invalid credentials.
+                    return resp
                 if resp.status_code == 429 or resp.status_code >= 500:
                     after = resp.headers.get("Retry-After", "").strip()
                     if attempt < 2:
@@ -94,6 +115,14 @@ def _update_optional_capability(
     *,
     root: Path | None = None,
 ) -> None:
+    now = datetime.now(UTC).isoformat()
+    avail = bool(info.get("available", True))
+    status = "AVAILABLE" if avail else "NEEDS DATA"
+    verif = (
+        "UNVERIFIED_PIT"
+        if info.get("pit_filing_timestamp_verified") is False
+        else ("VERIFIED" if avail else "UNVERIFIED")
+    )
     with connect(root) as db:
         row = db.execute(
             "SELECT payload_json FROM reference_configs WHERE key='optional_datasets'"
@@ -102,8 +131,110 @@ def _update_optional_capability(
         cur[key] = info
         db.execute(
             "INSERT OR REPLACE INTO reference_configs VALUES ('optional_datasets', ?, ?)",
-            [json.dumps(cur), datetime.now(UTC).isoformat()],
+            [json.dumps(cur), now],
         )
+        db.execute(
+            "INSERT OR REPLACE INTO dataset_capabilities VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                key,
+                status,
+                json.dumps(info, default=str),
+                str(info.get("ingested_at") or now),
+                info.get("start"),
+                info.get("end"),
+                verif,
+                now,
+            ],
+        )
+
+
+def sync_upstox_instrument_master(
+    records: list[dict[str, Any]] | None = None,
+    *,
+    exchange_url: str = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz",
+    root: Path | None = None,
+    http_client: httpx.Client | None = None,
+) -> dict[str, Any]:
+    """Ingest Upstox instrument master (or offline list) into DuckDB instruments table."""
+    if records is None:
+        _throttle()
+        if http_client is not None:
+            resp = http_client.get(exchange_url)
+            resp.raise_for_status()
+            raw = resp.content
+        else:
+            with httpx.Client(timeout=30.0) as client:
+                resp = client.get(exchange_url)
+                resp.raise_for_status()
+                raw = resp.content
+        decompressed = gzip.decompress(raw) if exchange_url.endswith(".gz") or raw[:2] == b"\x1f\x8b" else raw
+        parsed = json.loads(decompressed)
+    else:
+        parsed = records
+
+    count = 0
+    with connect(root) as db:
+        db.execute("BEGIN TRANSACTION")
+        try:
+            for item in parsed:
+                ikey = str(item.get("instrument_key") or "").strip()
+                sym = str(item.get("trading_symbol") or item.get("symbol") or "").strip()
+                if not ikey or not sym:
+                    continue
+                seg = str(item.get("segment") or "NSE_EQ")
+                exch = str(item.get("exchange") or ("MCX" if seg.startswith("MCX") else "NSE"))
+                isin = item.get("isin")
+                if not isin and "|" in ikey and seg in ("NSE_EQ", "BSE_EQ"):
+                    cand = ikey.split("|", 1)[1]
+                    if re.fullmatch(r"IN[A-Z0-9]{9}[0-9]", cand):
+                        isin = cand
+                db.execute(
+                    "INSERT OR REPLACE INTO instruments VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    [
+                        ikey,
+                        exch,
+                        seg,
+                        isin,
+                        sym,
+                        str(item.get("sector") or ""),
+                        str(item.get("industry") or ""),
+                        max(1, int(item.get("lot_size") or 1)),
+                        float(item.get("multiplier") or 1.0),
+                        "INR",
+                        json.dumps({**item, "instrument_id": ikey, "symbol": sym, "isin": isin}, default=str),
+                    ],
+                )
+                count += 1
+            db.execute("COMMIT")
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
+    return {"ingested": count, "source": exchange_url if records is None else "inline_records"}
+
+
+def resolve_isin_to_instrument_key(
+    isin: str,
+    *,
+    segment: str = "NSE_EQ",
+    root: Path | None = None,
+) -> str | None:
+    """Resolve ISIN to instrument_key from local instrument registry or standard Upstox EQ format."""
+    clean = isin.strip().upper()
+    if not re.fullmatch(r"IN[A-Z0-9]{9}[0-9]", clean):
+        raise ValueError(f"Invalid ISIN: {isin!r}")
+    with connect(root) as db:
+        row = db.execute(
+            "SELECT instrument_id FROM instruments WHERE isin=? AND segment=? LIMIT 1",
+            [clean, segment],
+        ).fetchone()
+        if not row:
+            row = db.execute(
+                "SELECT instrument_id FROM instruments WHERE isin=? LIMIT 1",
+                [clean],
+            ).fetchone()
+    if row and row[0]:
+        return str(row[0])
+    return f"{segment}|{clean}" if segment in ("NSE_EQ", "BSE_EQ") else None
 
 
 def sync_upstox_holidays(
@@ -580,27 +711,45 @@ def sync_upstox_intraday(
     root: Path | None = None,
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
-    """Fetch intraday minute candles from Upstox V3 and snapshot as Parquet."""
+    """Fetch intraday minute candles in compliant date chunks from Upstox V3 and snapshot as Parquet."""
     if end < start:
         raise ValueError("End precedes start")
     if interval_minutes < 1 or interval_minutes > 300:
         raise ValueError("interval_minutes must be in 1..300")
-    path = f"/v3/historical-candle/{quote(instrument_key, safe='')}/minutes/{interval_minutes}/{end.isoformat()}/{start.isoformat()}"
-    status, raw = _upstox_get(path, auth=True, http_client=http_client)
-    if status != 200:
-        raise ValueError(_redact(f"Upstox intraday HTTP {status}: {raw.decode('utf-8', 'ignore')[:200]}"))
-    candles = json.loads(raw).get("data", {}).get("candles") or []
-    if not candles:
+
+    max_days = 30 if interval_minutes <= 30 else 90
+    all_candles: list[list[Any]] = []
+    raw_chunks: list[bytes] = []
+    cur = start
+    while cur <= end:
+        chunk_end = min(end, cur + timedelta(days=max_days - 1))
+        path = (
+            f"/v3/historical-candle/{quote(instrument_key, safe='')}/minutes/"
+            f"{interval_minutes}/{chunk_end.isoformat()}/{cur.isoformat()}"
+        )
+        status, raw = _upstox_get(path, auth=True, http_client=http_client)
+        if status != 200:
+            raise ValueError(_redact(f"Upstox intraday HTTP {status}: {raw.decode('utf-8', 'ignore')[:200]}"))
+        chunk_candles = json.loads(raw).get("data", {}).get("candles") or []
+        all_candles.extend(chunk_candles)
+        raw_chunks.append(raw)
+        cur = chunk_end + timedelta(days=1)
+
+    if not all_candles:
         raise ValueError(f"Upstox returned zero intraday candles for {symbol} ({start}..{end})")
 
-    rows = [[symbol, instrument_key, *c[:6], c[6] if len(c) > 6 else 0] for c in candles]
+    # Deduplicate identical bar timestamps when chunk boundaries overlap
+    by_ts = {str(c[0]): c for c in all_candles}
+    ordered_candles = [by_ts[k] for k in sorted(by_ts)]
+
+    rows = [[symbol, instrument_key, *c[:6], c[6] if len(c) > 6 else 0] for c in ordered_candles]
     frame = pd.DataFrame(
         rows,
         columns=["symbol", "instrument_id", "timestamp", "open", "high", "low", "close", "volume", "oi"],
     )
     target_root = Path(root) if root is not None else data.ROOT
     receipt = data.save_raw_receipt(
-        raw,
+        b"\n".join(raw_chunks),
         f"intraday-{symbol}-{interval_minutes}m-{start}-{end}.json",
         provider="upstox",
         segment="NSE_EQ",
@@ -615,6 +764,7 @@ def sync_upstox_intraday(
         provider="upstox",
         segment="NSE_EQ",
         frequency=f"{interval_minutes}m",
+        deduplicate_identical=True,
         raw_sha256=receipt["sha256"],
     )
     _update_optional_capability(

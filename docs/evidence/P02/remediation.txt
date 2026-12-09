@@ -1,0 +1,109 @@
+2026-12-09T19:40:49+05:30
+test_gate_and_reconciliation (test_pipeline.PipelineTests.test_gate_and_reconciliation) ... ok
+test_hand_calculated_split_dividend_and_partial_fill (test_pipeline.PipelineTests.test_hand_calculated_split_dividend_and_partial_fill) ... ok
+test_historical_subset_rejected_and_late_receipts_hidden (test_pipeline.PipelineTests.test_historical_subset_rejected_and_late_receipts_hidden) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fc945afdf30>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_holdout_and_idempotent_replay (test_pipeline.PipelineTests.test_holdout_and_idempotent_replay) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fc9452be7a0>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_visibility_and_removed_member (test_pipeline.PipelineTests.test_visibility_and_removed_member) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7fc9452be890>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_archive_fallback_after_old_failed_attempt (test_universe.UniverseTests.test_archive_fallback_after_old_failed_attempt) ... ok
+test_cache_refresh_failure_and_history (test_universe.UniverseTests.test_cache_refresh_failure_and_history) ... ok
+test_diagnostic_on_two_invalid_responses (test_universe.UniverseTests.test_diagnostic_on_two_invalid_responses) ... ok
+test_reject_invalid_inputs (test_universe.UniverseTests.test_reject_invalid_inputs) ... ok
+test_duplicates_and_bad_prices (test_upstox.UpstoxDailyTests.test_duplicates_and_bad_prices) ... ok
+test_visibility_and_fingerprint (test_upstox.UpstoxDailyTests.test_visibility_and_fingerprint) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.672s
+
+OK
+test_basket_uses_one_capital_and_keeps_idle_sleeves (test_basket.BasketTests.test_basket_uses_one_capital_and_keeps_idle_sleeves) ... ok
+test_saved_receipt_fetch_and_industry_filter (test_feed.FeedTests.test_saved_receipt_fetch_and_industry_filter) ... ok
+test_accounting_and_metrics (test_m1.WorkstationTests.test_accounting_and_metrics) ... ok
+test_actions_apply_before_open_without_rewriting_earlier_bars (test_m1.WorkstationTests.test_actions_apply_before_open_without_rewriting_earlier_bars) ... ok
+test_calendar_is_versioned (test_m1.WorkstationTests.test_calendar_is_versioned) ... ok
+test_future_mutation_and_engine_parity (test_m1.WorkstationTests.test_future_mutation_and_engine_parity) ... ok
+test_import_formats_cache_and_validation (test_m1.WorkstationTests.test_import_formats_cache_and_validation) ... ok
+test_zero_volume_and_end_mark (test_m1.WorkstationTests.test_zero_volume_and_end_mark) ... ok
+test_conflicting_vs_identical_duplicates (test_p1_foundation.P1FoundationTests.test_conflicting_vs_identical_duplicates) ... ok
+test_duckdb_migrations_and_partitioned_parquet (test_p1_foundation.P1FoundationTests.test_duckdb_migrations_and_partitioned_parquet) ... ok
+test_job_queue_cancel_recovery_and_trial_persistence (test_p1_foundation.P1FoundationTests.test_job_queue_cancel_recovery_and_trial_persistence) ... ok
+test_p1_api_endpoints_and_nonfinite_rejection (test_p1_foundation.P1FoundationTests.test_p1_api_endpoints_and_nonfinite_rejection) ... ok
+test_pit_future_rejection_and_historical_membership (test_p1_foundation.P1FoundationTests.test_pit_future_rejection_and_historical_membership) ... ok
+test_quality_diagnostics_and_unsupported_actions (test_p1_foundation.P1FoundationTests.test_quality_diagnostics_and_unsupported_actions) ... ok
+test_schemas_reject_nonfinite_and_validate_contracts (test_p1_foundation.P1FoundationTests.test_schemas_reject_nonfinite_and_validate_contracts) ... ok
+test_synthetic_generator_determinism_and_labels (test_p1_foundation.P1FoundationTests.test_synthetic_generator_determinism_and_labels) ... ok
+test_taxonomy_linkage_scope_and_capabilities (test_p1_foundation.P1FoundationTests.test_taxonomy_linkage_scope_and_capabilities) ... ok
+test_versioned_nse_calendar_and_gaps (test_p1_foundation.P1FoundationTests.test_versioned_nse_calendar_and_gaps) ... ok
+test_hand_calculated_india_cost_components_and_modes (test_p1_p2_remediation.P1P2RemediationTests.test_hand_calculated_india_cost_components_and_modes) ... ok
+test_hypothesis_accounting_and_parity_invariants (test_p1_p2_remediation.P1P2RemediationTests.test_hypothesis_accounting_and_parity_invariants) ... ok
+test_multi_year_calendar_registry_states_and_blocking (test_p1_p2_remediation.P1P2RemediationTests.test_multi_year_calendar_registry_states_and_blocking) ... ok
+test_upstox_chunking_auth_fail_fast_and_isin_master (test_p1_p2_remediation.P1P2RemediationTests.test_upstox_chunking_auth_fail_fast_and_isin_master) ... ok
+test_capacity_curve_and_liquidation_days (test_p2_engine.P2EngineTests.test_capacity_curve_and_liquidation_days) ... ok
+test_full_event_vectorised_parity (test_p2_engine.P2EngineTests.test_full_event_vectorised_parity) ... ok
+test_hand_calculated_ledger_and_accounting_invariants (test_p2_engine.P2EngineTests.test_hand_calculated_ledger_and_accounting_invariants) ... ok
+test_india_cost_model_slippage_and_stress (test_p2_engine.P2EngineTests.test_india_cost_model_slippage_and_stress) ... ok
+test_lookahead_detector_and_negative_control (test_p2_engine.P2EngineTests.test_lookahead_detector_and_negative_control) ... ok
+test_metrics_against_hand_calculated_values (test_p2_engine.P2EngineTests.test_metrics_against_hand_calculated_values) ... ok
+test_no_live_order_placement_code (test_p2_engine.P2EngineTests.test_no_live_order_placement_code) ... ok
+test_p2_api_runs_costs_capacity_and_cache (test_p2_engine.P2EngineTests.test_p2_api_runs_costs_capacity_and_cache) ... ok
+test_short_leg_policy_and_corp_actions (test_p2_engine.P2EngineTests.test_short_leg_policy_and_corp_actions) ... ok
+test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe (test_upstox_institutional.UpstoxInstitutionalTests.test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe) ... ok
+test_token_redacted_in_errors (test_upstox_institutional.UpstoxInstitutionalTests.test_token_redacted_in_errors) ... ok
+
+----------------------------------------------------------------------
+Ran 33 tests in 18.388s
+
+OK
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: hypothesis-6.170.35, cov-7.1.0, anyio-4.16.0
+collecting ... collected 25 items
+
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_conflicting_vs_identical_duplicates PASSED [  4%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_duckdb_migrations_and_partitioned_parquet PASSED [  8%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_job_queue_cancel_recovery_and_trial_persistence PASSED [ 12%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_p1_api_endpoints_and_nonfinite_rejection PASSED [ 16%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_pit_future_rejection_and_historical_membership PASSED [ 20%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_quality_diagnostics_and_unsupported_actions PASSED [ 24%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_schemas_reject_nonfinite_and_validate_contracts PASSED [ 28%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_synthetic_generator_determinism_and_labels PASSED [ 32%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_taxonomy_linkage_scope_and_capabilities PASSED [ 36%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_versioned_nse_calendar_and_gaps PASSED [ 40%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_capacity_curve_and_liquidation_days PASSED [ 44%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_full_event_vectorised_parity PASSED [ 48%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_hand_calculated_ledger_and_accounting_invariants PASSED [ 52%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_india_cost_model_slippage_and_stress PASSED [ 56%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_lookahead_detector_and_negative_control PASSED [ 60%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_metrics_against_hand_calculated_values PASSED [ 64%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_no_live_order_placement_code PASSED [ 68%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_p2_api_runs_costs_capacity_and_cache PASSED [ 72%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_short_leg_policy_and_corp_actions PASSED [ 76%]
+workstation/tests/test_upstox_institutional.py::UpstoxInstitutionalTests::test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe PASSED [ 80%]
+workstation/tests/test_upstox_institutional.py::UpstoxInstitutionalTests::test_token_redacted_in_errors PASSED [ 84%]
+workstation/tests/test_p1_p2_remediation.py::P1P2RemediationTests::test_hand_calculated_india_cost_components_and_modes PASSED [ 88%]
+workstation/tests/test_p1_p2_remediation.py::P1P2RemediationTests::test_hypothesis_accounting_and_parity_invariants PASSED [ 92%]
+workstation/tests/test_p1_p2_remediation.py::P1P2RemediationTests::test_multi_year_calendar_registry_states_and_blocking PASSED [ 96%]
+workstation/tests/test_p1_p2_remediation.py::P1P2RemediationTests::test_upstox_chunking_auth_fail_fast_and_isin_master PASSED [100%]
+
+=============================== warnings summary ===============================
+workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
+  /home/kali/Videos/solid-sniffle/workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 25 passed, 1 warning in 16.98s ========================
+All checks passed!
+ruff check OK
+frontend tsc OK
+ALL P1-P2 REMEDIATION CHECKS PASSED

@@ -11,7 +11,7 @@ import pandas as pd
 from ..data_layer.store import get_root
 from ..strategies.channel import signals as channel_signals
 from ..strategies.ma import MovingAverage
-from .costs import CostScheduleName, IndiaCostModel, SlippageModelName
+from .costs import CostMode, CostScheduleName, IndiaCostModel, SlippageModelName
 
 _TWO_DP = Decimal("0.01")
 
@@ -80,6 +80,7 @@ def execute_single_symbol(
     strategy: str = "MA crossover",
     *,
     cost_model: CostScheduleName | IndiaCostModel = "zero",
+    cost_mode: CostMode | None = None,
     slippage_model: SlippageModelName = "none",
     slippage_bps: float = 0.0,
     impact_bps: float = 0.0,
@@ -137,6 +138,7 @@ def execute_single_symbol(
         if isinstance(cost_model, IndiaCostModel)
         else IndiaCostModel(
             cost_model,
+            cost_mode=cost_mode,
             slippage_model=slippage_model,
             slippage_bps=slippage_bps,
             impact_bps=impact_bps,
@@ -175,8 +177,11 @@ def execute_single_symbol(
         "stamp": 0.0,
         "gst": 0.0,
         "dp": 0.0,
+        "borrow": 0.0,
         "slippage": 0.0,
     }
+    cost_warnings: list[str] = []
+    promotable_cost = cost_engine.cost_mode == "VERIFIED_HISTORICAL"
 
     zero_cost_compat = (
         cost_engine.schedule_name == "zero"
@@ -383,6 +388,7 @@ def execute_single_symbol(
                             bid=bid_val,
                             ask=ask_val,
                             multiplier=multiplier,
+                            trade_date=cur_date,
                         )
                         needed = _d(fill_qty) * _d(bar.open) * mult_dec + _d(est["total_cost"])
                         if needed <= cash_dec:
@@ -400,7 +406,12 @@ def execute_single_symbol(
                         bid=bid_val,
                         ask=ask_val,
                         multiplier=multiplier,
+                        trade_date=cur_date,
                     )
+                    if est.get("warning") and est["warning"] not in cost_warnings:
+                        cost_warnings.append(est["warning"])
+                    if not est.get("promotable_as_verified_net", False):
+                        promotable_cost = False
                     shares = before + actual_delta
                     gross_cash_flow = -(_d(actual_delta) * _d(bar.open) * mult_dec)
                     total_cost_dec = _d(est["total_cost"])
@@ -417,7 +428,7 @@ def execute_single_symbol(
                         avg_cost = (prev_notional + new_notional) / abs(shares)
 
                     for k, v in est["breakdown"].items():
-                        total_cost_acc[k] += v
+                        total_cost_acc[k] = total_cost_acc.get(k, 0.0) + v
 
                     sig_time = ledger[sig_idx]["timestamp"] if 0 <= sig_idx < len(ledger) else stamp
                     fills.append(
@@ -458,13 +469,18 @@ def execute_single_symbol(
                 bid=bid_val,
                 ask=ask_val,
                 multiplier=multiplier,
+                trade_date=cur_date,
             )
+            if est.get("warning") and est["warning"] not in cost_warnings:
+                cost_warnings.append(est["warning"])
+            if not est.get("promotable_as_verified_net", False):
+                promotable_cost = False
             sq_delta = -shares
             cash_dec = cash_dec - (_d(sq_delta) * _d(bar.close) * mult_dec) - _d(est["total_cost"])
             if not zero_cost_compat:
                 cash_dec = _q2(cash_dec)
             for k, v in est["breakdown"].items():
-                total_cost_acc[k] += v
+                total_cost_acc[k] = total_cost_acc.get(k, 0.0) + v
             fills.append({
                 "id": len(fills) + 1,
                 "signal_bar": i,
@@ -488,6 +504,14 @@ def execute_single_symbol(
             })
             shares = 0
             avg_cost = 0.0
+
+        # 4b. Overnight short borrow carry fee if held short across close
+        borrow_bps = float(cost_engine.schedule.get("borrow_daily_bps", 0.0))
+        if shares < 0 and borrow_bps > 0 and not zero_cost_compat:
+            borrow_dec = _q2(_d(abs(shares)) * mult_dec * _d(bar.close) * _d(borrow_bps) / Decimal(10000) * _d(cost_engine.cost_stress))
+            if borrow_dec > 0:
+                cash_dec = _q2(cash_dec - borrow_dec)
+                total_cost_acc["borrow"] += float(borrow_dec)
 
         # 5. Mark-to-market & Cash + Assets - Liabilities == NAV identity check
         assets_dec = _d(shares) * mult_dec * _d(bar.close)
@@ -540,7 +564,7 @@ def execute_single_symbol(
         })
 
     final_eq = ledger[-1]["equity"]
-    total_cost_sum = sum(float(f["total_cost"]) for f in fills)
+    total_cost_sum = sum(float(f["total_cost"]) for f in fills) + float(total_cost_acc.get("borrow", 0.0))
     net_pnl = final_eq - capital
     gross_pnl = net_pnl + total_cost_sum
     base_metrics = {
@@ -552,6 +576,15 @@ def execute_single_symbol(
         "exposure": sum(r["shares"] != 0 for r in ledger) / len(ledger),
     }
 
+    broker_total = float(total_cost_acc.get("brokerage", 0.0))
+    stat_exch_total = float(
+        total_cost_acc.get("stt", 0.0)
+        + total_cost_acc.get("exchange", 0.0)
+        + total_cost_acc.get("sebi", 0.0)
+        + total_cost_acc.get("stamp", 0.0)
+        + total_cost_acc.get("gst", 0.0)
+        + total_cost_acc.get("dp", 0.0)
+    )
     output: dict[str, Any] = {
         "ledger": ledger,
         "actions": actions,
@@ -562,9 +595,16 @@ def execute_single_symbol(
             "gross_pnl": gross_pnl,
             "total_cost": total_cost_sum,
             "net_pnl": net_pnl,
+            "brokerage_charges": broker_total,
+            "statutory_and_exchange_charges": stat_exch_total,
+            "borrow_charges": float(total_cost_acc.get("borrow", 0.0)),
             "breakdown": total_cost_acc,
             "schedule_version": cost_engine.version,
             "schedule_basis": cost_engine.basis,
+            "cost_mode": cost_engine.cost_mode,
+            "verification_status": cost_engine.verification_status,
+            "promotable_as_verified_net": promotable_cost,
+            "warnings": cost_warnings,
             "slippage_model": cost_engine.slippage_model,
             "cost_stress": cost_engine.cost_stress,
         },

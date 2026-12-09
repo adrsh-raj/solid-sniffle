@@ -153,6 +153,48 @@ _MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "003_institutional_registries",
+        """
+        CREATE TABLE IF NOT EXISTS calendar_registry(
+            calendar_id VARCHAR PRIMARY KEY,
+            exchange VARCHAR,
+            market_segment VARCHAR,
+            timezone VARCHAR,
+            source_reference VARCHAR,
+            retrieved_at VARCHAR,
+            verification_status VARCHAR,
+            coverage_start VARCHAR,
+            coverage_end VARCHAR,
+            content_hash VARCHAR,
+            sessions_json VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS fee_schedule_registry(
+            schedule_id VARCHAR PRIMARY KEY,
+            version VARCHAR,
+            exchange VARCHAR,
+            segment VARCHAR,
+            classification VARCHAR,
+            effective_from VARCHAR,
+            effective_to VARCHAR,
+            cost_mode VARCHAR,
+            source_reference VARCHAR,
+            verification_status VARCHAR,
+            payload_json VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS dataset_capabilities(
+            dataset_key VARCHAR PRIMARY KEY,
+            status VARCHAR,
+            provenance_json VARCHAR,
+            available_at VARCHAR,
+            coverage_start VARCHAR,
+            coverage_end VARCHAR,
+            verification_status VARCHAR,
+            updated_at VARCHAR
+        );
+        """,
+    ),
 ]
 
 

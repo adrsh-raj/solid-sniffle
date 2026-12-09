@@ -48,6 +48,8 @@ ShortLegPolicy = Literal["LONG_ONLY", "INTRADAY", "FUTURES"]
 PartialFillPolicy = Literal["drop", "limit_to_participation", "carry_next_bar"]
 JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
 CapabilityStatus = Literal["AVAILABLE", "NEEDS DATA"]
+CalendarState = Literal["VERIFIED", "PARTIAL", "UNVERIFIED", "OUTSIDE_COVERAGE"]
+CostMode = Literal["VERIFIED_HISTORICAL", "USER_CONFIGURED", "ILLUSTRATIVE"]
 
 
 class StrictModel(BaseModel):
@@ -69,6 +71,8 @@ class QualityReport(StrictModel):
     calendar: str = "Weekday screen only"
     calendar_id: str | None = None
     calendar_hash: str | None = None
+    calendar_state: CalendarState = "UNVERIFIED"
+    calendar_verified_for_acceptance: bool = False
     calendar_warning: str | None = None
     missing_symbol_sessions: int = 0
     off_calendar_symbol_sessions: int = 0
@@ -367,7 +371,52 @@ class DataCapability(StrictModel):
     status: CapabilityStatus
     missing_fields: list[str] = Field(default_factory=list)
     missing_dates: list[str] = Field(default_factory=list)
+    verification_status: str = "UNVERIFIED"
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    available_at: str | None = None
+    coverage_start: str | None = None
+    coverage_end: str | None = None
     message: str
+
+
+class CalendarRegistryEntry(StrictModel):
+    calendar_id: str
+    exchange: str
+    market_segment: str
+    timezone: str = "Asia/Kolkata"
+    source_reference: str
+    retrieved_at: str
+    verification_status: CalendarState = "VERIFIED"
+    coverage_start: str
+    coverage_end: str
+    content_hash: str
+    sessions: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class FeeScheduleEntry(StrictModel):
+    schedule_id: str
+    version: str
+    exchange: str = "NSE"
+    segment: str = "NSE_EQ"
+    classification: Literal["delivery", "intraday", "futures", "options"]
+    effective_from: str
+    effective_to: str | None = None
+    cost_mode: CostMode = "ILLUSTRATIVE"
+    source_reference: str = "illustrative"
+    verification_status: Literal["VERIFIED", "USER_CONFIGURED", "ILLUSTRATIVE"] = "ILLUSTRATIVE"
+    brokerage_bps: NonNegativeFloat = 0.0
+    brokerage_flat_inr: NonNegativeFloat = 0.0
+    brokerage_max_inr: NonNegativeFloat = 0.0
+    stt_buy_bps: NonNegativeFloat = 0.0
+    stt_sell_bps: NonNegativeFloat = 0.0
+    exchange_txn_bps: NonNegativeFloat = 0.0
+    sebi_bps: NonNegativeFloat = 0.0
+    stamp_buy_bps: NonNegativeFloat = 0.0
+    gst_rate: NonNegativeFloat = 0.18
+    dp_sell_inr: NonNegativeFloat = 0.0
+    borrow_daily_bps: NonNegativeFloat = 0.0
+    gst_taxable_components: list[str] = Field(default_factory=lambda: ["brokerage", "exchange", "sebi"])
+    dp_application_rule: str = "sell_delivery_only"
 
 
 class JobRecord(StrictModel):

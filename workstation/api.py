@@ -16,7 +16,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field
 
 from . import data, jobs
-from .data_layer.calendar import BUILTIN_CALENDARS
+from .data_layer.calendar import (
+    CalendarState,
+    import_authoritative_calendar,
+    list_calendars,
+    sync_nse_holiday_master,
+)
 from .data_layer.reference import (
     compute_capability_matrix,
     get_linkage_graph,
@@ -31,9 +36,16 @@ from .data_layer.store import connect, current_code_version
 from .data_layer.synthetic import SyntheticMode, generate_synthetic_dataset
 from .engine.basket import aggregate
 from .engine.capacity import analyze_capacity
-from .engine.costs import CostScheduleName, SlippageModelName, get_effective_schedules
+from .engine.costs import (
+    CostMode,
+    CostScheduleName,
+    SlippageModelName,
+    get_effective_schedules,
+    register_fee_schedule,
+)
 from .engine.replay import run
 from .schemas import (
+    FeeScheduleEntry,
     FiniteFloat,
     LinkageEdge,
     NonNegativeFloat,
@@ -93,7 +105,9 @@ class RunRequest(StrictModel):
     params: Parameters = Field(default_factory=Parameters)
     capital: PositiveFloat = Field(100000.0, le=1e12)
     seed: int | None = None
-    cost_model: CostScheduleName = "zero"
+    cost_model: str = "zero"
+    cost_mode: CostMode | None = None
+    require_verified_calendar: bool = False
     slippage_model: SlippageModelName = "none"
     slippage_bps: NonNegativeFloat = 0.0
     impact_bps: NonNegativeFloat = 0.0
@@ -269,6 +283,7 @@ def ingest(
     calendar: Annotated[UploadFile | None, File()] = None,
     calendar_id: Annotated[str | None, Form()] = None,
     deduplicate_identical: Annotated[bool, Form()] = False,
+    require_verified_calendar: Annotated[bool, Form()] = False,
     provider: Annotated[str, Form()] = "upload",
     segment: Annotated[str, Form()] = "NSE_EQ",
 ):
@@ -293,6 +308,7 @@ def ingest(
             provider=provider,
             segment=segment,
             calendar_id=calendar_id,
+            require_verified_calendar=require_verified_calendar,
             deduplicate_identical=deduplicate_identical,
             raw_sha256=receipt["sha256"],
         )
@@ -317,20 +333,62 @@ def calendars():
     return {
         "calendars": [
             {
-                "calendar_id": cid,
+                "calendar_id": cal["calendar_id"],
                 "exchange": cal["exchange"],
+                "market_segment": cal.get("market_segment", "CM"),
+                "timezone": cal.get("timezone", "Asia/Kolkata"),
                 "coverage_start": cal["coverage_start"],
                 "coverage_end": cal["coverage_end"],
                 "session_count": len(cal["sessions"]),
                 "holiday_count": len(cal["holidays"]),
                 "special_sessions": cal["special_sessions"],
                 "source": cal["source"],
+                "source_reference": cal.get("source_reference", cal["source"]),
+                "retrieved_at": cal.get("retrieved_at"),
+                "verification_status": cal.get("verification_status", "VERIFIED"),
                 "version_hash": cal["version_hash"],
+                "content_hash": cal.get("content_hash", cal["version_hash"]),
             }
-            for cid, cal in BUILTIN_CALENDARS.items()
+            for cal in list_calendars(data.ROOT)
         ],
+        "states": ["VERIFIED", "PARTIAL", "UNVERIFIED", "OUTSIDE_COVERAGE"],
         "upstox_live_sync": live_sync,
     }
+
+
+@app.post("/api/calendars/import")
+def import_calendar_endpoint(
+    file: Annotated[UploadFile, File()],
+    calendar_id: Annotated[str, Form()],
+    exchange: Annotated[str, Form()] = "NSE",
+    market_segment: Annotated[str, Form()] = "CM",
+    source_reference: Annotated[str, Form()] = "authoritative-exchange-file",
+    coverage_start: Annotated[str | None, Form()] = None,
+    coverage_end: Annotated[str | None, Form()] = None,
+    verification_status: Annotated[CalendarState, Form()] = "VERIFIED",
+):
+    raw = file.file.read(16 * 1024 * 1024 + 1)
+    if len(raw) > 16 * 1024 * 1024:
+        raise HTTPException(413, "16 MiB calendar limit")
+    with lock:
+        return import_authoritative_calendar(
+            raw,
+            file.filename or "calendar.csv",
+            calendar_id=calendar_id,
+            exchange=exchange,
+            market_segment=market_segment,
+            source_reference=source_reference,
+            coverage_start=coverage_start,
+            coverage_end=coverage_end,
+            verification_status=verification_status,
+            root=data.ROOT,
+        )
+
+
+@app.post("/api/calendars/nse-sync")
+def nse_calendar_sync():
+    with lock:
+        return sync_nse_holiday_master(root=data.ROOT)
 
 
 @app.get("/api/taxonomy")
@@ -385,11 +443,22 @@ def capabilities(dataset_id: str | None = Query(None)):
 def cost_models():
     schedules = get_effective_schedules(data.ROOT)
     return {
+        "cost_modes": [
+            "VERIFIED_HISTORICAL",
+            "USER_CONFIGURED",
+            "ILLUSTRATIVE",
+        ],
         "schedules": [
             {"id": name, **schedule}
             for name, schedule in schedules.items()
-        ]
+        ],
     }
+
+
+@app.post("/api/cost-models/register")
+def register_cost_model(entry: FeeScheduleEntry):
+    with lock:
+        return register_fee_schedule(entry.model_dump(), root=data.ROOT)
 
 
 @app.post("/api/capacity")
@@ -431,6 +500,7 @@ def capacity_endpoint(req: CapacityRequest):
 def _run_kwargs(req: RunRequest) -> dict[str, Any]:
     if (
         req.cost_model == "zero"
+        and req.cost_mode is None
         and req.slippage_model == "none"
         and req.slippage_bps == 0.0
         and req.impact_bps == 0.0
@@ -447,6 +517,7 @@ def _run_kwargs(req: RunRequest) -> dict[str, Any]:
         return {}
     return {
         "cost_model": req.cost_model,
+        "cost_mode": req.cost_mode,
         "slippage_model": req.slippage_model,
         "slippage_bps": req.slippage_bps,
         "impact_bps": req.impact_bps,
@@ -464,6 +535,8 @@ def _run_kwargs(req: RunRequest) -> dict[str, Any]:
 
 def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     schedules = get_effective_schedules(data.ROOT)
+    if req.cost_model not in schedules:
+        raise ValueError(f"Unknown cost schedule: {req.cost_model}")
     config = {
         **req.model_dump(),
         "engine": VERSION,
@@ -489,6 +562,12 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                 if not meta_row:
                     raise HTTPException(404, "Dataset absent")
                 meta = json.loads(meta_row[0])
+                cal_state = str((meta.get("quality") or {}).get("calendar_state") or "UNVERIFIED")
+                if req.require_verified_calendar and cal_state != "VERIFIED":
+                    raise ValueError(
+                        f"Verified calendar required for acceptance, but dataset calendar state is {cal_state}: "
+                        f"{(meta.get('quality') or {}).get('calendar_warning') or 'unverified calendar coverage'}"
+                    )
                 if req.adjusted and meta.get("has_unsupported_actions"):
                     raise ValueError(
                         "; ".join(meta.get("unsupported_action_reasons") or ["Unsupported corporate actions present"])
@@ -558,8 +637,31 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                         raise
                 if cancel_event and cancel_event.is_set():
                     raise InterruptedError("Cancelled before publishing run")
+                sched_info = schedules[req.cost_model]
+                eff_cost_mode = req.cost_mode or sched_info.get("default_cost_mode", "ILLUSTRATIVE")
+                cost_attr = result.get("cost_attribution") or {}
+                cal_qual = meta.get("quality") or {}
+                cal_state = str(cal_qual.get("calendar_state") or "UNVERIFIED")
+                cal_ok = bool(cal_qual.get("calendar_verified_for_acceptance", False))
+                promotable_cost = bool(cost_attr.get("promotable_as_verified_net", False))
+                badges: list[str] = [
+                    "SYNTHETIC FIXTURE" if meta["synthetic"] else "HISTORICAL RESEARCH",
+                ]
+                if eff_cost_mode != "VERIFIED_HISTORICAL" or not promotable_cost:
+                    badges.append("ILLUSTRATIVE COSTS" if eff_cost_mode == "ILLUSTRATIVE" else f"COST MODE: {eff_cost_mode}")
+                if cal_state != "VERIFIED":
+                    badges.append(f"CALENDAR: {cal_state}")
                 result.update(
-                    id=key, config=config, synthetic=meta["synthetic"]
+                    id=key,
+                    config=config,
+                    synthetic=meta["synthetic"],
+                    provenance={
+                        "calendar_state": cal_state,
+                        "calendar_verified_for_acceptance": cal_ok,
+                        "cost_mode": eff_cost_mode,
+                        "promotable_as_verified_net": promotable_cost and cal_ok and (not meta["synthetic"]),
+                        "badges": badges,
+                    },
                 )
                 db.execute(
                     "INSERT INTO runs VALUES (?,?) ON CONFLICT DO NOTHING",

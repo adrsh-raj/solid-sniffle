@@ -27,9 +27,11 @@ from .data_layer.upstox_institutional import (
     calibrate_upstox_charges,
     probe_upstox_expired_fno,
     quote_upstox_charges,
+    resolve_isin_to_instrument_key,
     sync_upstox_corporate_actions,
     sync_upstox_fundamentals,
     sync_upstox_holidays,
+    sync_upstox_instrument_master,
     sync_upstox_intraday,
     sync_upstox_vix,
 )
@@ -347,3 +349,18 @@ def intraday_sync(req: IntradaySyncRequest):
 @router.get("/expired-fno/status")
 def expired_fno_status(instrument_key: str = Query("NSE_INDEX|Nifty 50")):
     return probe_upstox_expired_fno(instrument_key=instrument_key)
+
+
+class InstrumentMasterRequest(BaseModel):
+    exchange_url: str = "https://assets.upstox.com/market-quote/instruments/exchange/NSE.json.gz"
+
+
+@router.post("/instruments/sync")
+def instruments_sync(req: InstrumentMasterRequest):
+    return sync_upstox_instrument_master(exchange_url=req.exchange_url, root=data.ROOT)
+
+
+@router.get("/instruments/resolve/{isin}")
+def resolve_isin(isin: str, segment: str = Query("NSE_EQ")):
+    key = resolve_isin_to_instrument_key(isin, segment=segment, root=data.ROOT)
+    return {"isin": isin.strip().upper(), "segment": segment, "instrument_key": key}

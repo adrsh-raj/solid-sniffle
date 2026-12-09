@@ -386,6 +386,191 @@ const metrics = [
   ],
   ["exposure", "Exposure", "Bars held at close / total bars"],
 ];
+type Choice = { key: string; label: string; industry: string };
+function Feed({ done }: { done: (d: Dataset) => void }) {
+  const [groups, setGroups] = useState<{
+    baskets: string[];
+    markets: string[];
+  }>({ baskets: [], markets: [] });
+  const [group, setGroup] = useState("Nifty 200"),
+    [choices, setChoices] = useState<Choice[]>([]),
+    [observed, setObserved] = useState("");
+  const [industry, setIndustry] = useState(""),
+    [key, setKey] = useState(""),
+    [search, setSearch] = useState("");
+  const [start, setStart] = useState("2025-01-01"),
+    [end, setEnd] = useState("2025-01-31");
+  const [status, setStatus] = useState(""),
+    [loading, setLoading] = useState(false),
+    [pending, setPending] = useState(false);
+  useEffect(() => {
+    api("upstox/groups")
+      .then(setGroups)
+      .catch((e) => setStatus(String(e)));
+  }, []);
+  const basket = groups.baskets.includes(group);
+  const filtered = choices.filter(
+    (c) =>
+      (!industry || c.industry === industry) &&
+      (!search || c.label.toLowerCase().includes(search.toLowerCase())),
+  );
+  async function load() {
+    setLoading(true);
+    setChoices([]);
+    setKey("");
+    setIndustry("");
+    setSearch("");
+    setStatus("Loading instruments…");
+    try {
+      const c = await api("upstox/catalog?group=" + encodeURIComponent(group));
+      setChoices(c.items);
+      setObserved(c.observed);
+      setStatus(c.items.length + " instruments");
+    } catch (e) {
+      setStatus(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+  async function fetchBars() {
+    setPending(true);
+    setStatus(
+      "Fetching daily candles. Completed instrument responses are cached.",
+    );
+    try {
+      const r = await api("upstox/fetch", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ group, industry, key, start, end }),
+      });
+      done(r.dataset);
+      setStatus(
+        r.received +
+          "/" +
+          r.requested +
+          " instruments · " +
+          r.dataset.rows +
+          " bars" +
+          (r.missing.length ? " · No candles: " + r.missing.join(", ") : ""),
+      );
+    } catch (e) {
+      setStatus(String(e));
+    } finally {
+      setPending(false);
+    }
+  }
+  return (
+    <details open>
+      <summary>Fetch from Upstox</summary>
+      <fieldset disabled={loading || pending}>
+        <label>
+          Market / constituent basket
+          <select
+            value={group}
+            onChange={(e) => {
+              setGroup(e.target.value);
+              if (groups.markets.includes(e.target.value)) {
+                const day = (back: number) =>
+                  new Date(Date.now() - back * 86400000)
+                    .toISOString()
+                    .slice(0, 10);
+                setStart(day(31));
+                setEnd(day(1));
+              }
+              setChoices([]);
+              setIndustry("");
+              setKey("");
+              setSearch("");
+              setObserved("");
+              setStatus("");
+            }}
+          >
+            {[...groups.baskets, ...groups.markets].map((g) => (
+              <option key={g}>{g}</option>
+            ))}
+          </select>
+        </label>
+        <button onClick={load}>Load instruments</button>
+        {choices.length > 0 && (
+          <>
+            <small>Catalog observed {observed.slice(0, 10)}</small>
+            {basket && (
+              <label>
+                Industry
+                <select
+                  value={industry}
+                  onChange={(e) => {
+                    setIndustry(e.target.value);
+                    setKey("");
+                    setSearch("");
+                  }}
+                >
+                  <option value="">All industries</option>
+                  {[...new Set(choices.map((c) => c.industry))]
+                    .sort()
+                    .map((i) => (
+                      <option key={i}>{i}</option>
+                    ))}
+                </select>
+              </label>
+            )}
+            <label>
+              Find instrument
+              <input
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setKey("");
+                }}
+                placeholder={basket ? "Symbol" : "Contract / expiry"}
+              />
+            </label>
+            <label>
+              Instrument
+              <select value={key} onChange={(e) => setKey(e.target.value)}>
+                <option value="">
+                  {basket && !search
+                    ? "Entire selected basket"
+                    : "Select instrument"}
+                </option>
+                {filtered.map((c) => (
+                  <option key={c.key} value={c.key}>
+                    {basket ? c.label : c.label + " · " + c.key.split("|")[0]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              From
+              <input
+                type="date"
+                value={start}
+                onChange={(e) => setStart(e.target.value)}
+              />
+            </label>
+            <label>
+              Through
+              <input
+                type="date"
+                value={end}
+                onChange={(e) => setEnd(e.target.value)}
+              />
+            </label>
+            <button
+              disabled={
+                !start || !end || start > end || (!key && (!basket || !!search))
+              }
+              onClick={fetchBars}
+            >
+              Fetch daily candles
+            </button>
+          </>
+        )}
+      </fieldset>
+      <p role="status">{status}</p>
+    </details>
+  );
+}
 function App() {
   const [ds, setDs] = useState<Dataset[]>([]),
     [id, setId] = useState(""),
@@ -435,7 +620,7 @@ function App() {
     api("datasets")
       .then((list: Dataset[]) => {
         setDs(list);
-        const initial = list.find((x) => x.synthetic) || list[0];
+        const initial = list[0];
         if (initial) pick(initial);
       })
       .catch((e) => fail(String(e)));
@@ -463,6 +648,13 @@ function App() {
               ))}
             </select>
           </label>
+          <Feed
+            done={(x) => {
+              setDs((old) => [...old.filter((y) => y.id !== x.id), x]);
+              pick(x);
+              fail("");
+            }}
+          />
           <Importer
             done={(x) => {
               setDs((old) => [...old.filter((y) => y.id !== x.id), x]);

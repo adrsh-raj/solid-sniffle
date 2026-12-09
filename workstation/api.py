@@ -12,6 +12,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import data
+from .upstox_feed import router as upstox_router
 from .engine.replay import run
 from .strategies.ma import MovingAverage, Parameters
 
@@ -26,11 +27,15 @@ VERSION = hashlib.sha256(
 
 @asynccontextmanager
 async def lifespan(app):
-    data.seed()
+    with data.database():
+        pass
     yield
 
 
 app = FastAPI(title="QuantDesk research workstation", lifespan=lifespan)
+
+
+app.include_router(upstox_router)
 
 
 @app.exception_handler(ValueError)
@@ -61,7 +66,9 @@ def datasets():
     with lock, data.database() as db:
         return [
             json.loads(x[0])
-            for x in db.execute("SELECT meta FROM datasets ORDER BY id").fetchall()
+            for x in db.execute(
+                "SELECT meta FROM datasets WHERE json_extract_string(meta, '$.synthetic') = 'false' ORDER BY id"
+            ).fetchall()
         ]
 
 

@@ -21,7 +21,7 @@ FIELDS = ("Company Name", "Industry", "Symbol", "Series", "ISIN Code")
 IST = ZoneInfo("Asia/Kolkata")
 
 
-def parse(raw):
+def parse(raw, expected_count=200):
     body = raw.decode("utf-8-sig").lstrip()
     if body.startswith("<"):
         raise ValueError("received HTML/XML instead of the Nifty 200 CSV")
@@ -46,8 +46,8 @@ def parse(raw):
         symbols.add(symbol)
         isins.add(isin)
         rows.append((name, industry, symbol, series, isin))
-    if len(rows) != 200:
-        raise ValueError(f"Expected 200 constituents, received {len(rows)}")
+    if len(rows) != expected_count:
+        raise ValueError(f"Expected {expected_count} constituents, received {len(rows)}")
     return rows
 
 

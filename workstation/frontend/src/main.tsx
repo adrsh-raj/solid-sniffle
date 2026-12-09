@@ -28,7 +28,8 @@ type Run = {
   id: string;
   config: {
     dataset: string;
-    symbol: string;
+    symbol: string | null;
+    strategy: string;
     params: { fast: number; slow: number };
   };
   synthetic: boolean;
@@ -36,7 +37,15 @@ type Run = {
   fills: Row[];
   actions: Row[];
   metrics: Record<string, number>;
-  trial_count: number;
+  trial_count?: number;
+  members?: {
+    symbol: string;
+    id: string;
+    bars: number;
+    fills: number;
+    gross_pnl: number;
+  }[];
+  fill_count?: number;
 };
 const useDesk = create<{ run: Run | null; setRun: (r: Run) => void }>(
   (set) => ({ run: null, setRun: (run) => set({ run }) }),
@@ -184,8 +193,16 @@ function Chart({
                 })),
               },
             },
-            line("Fast MA", "fast", "#ffc168"),
-            line("Slow MA", "slow", "#80a8f1"),
+            line(
+              run.config.strategy === "MA crossover" ? "Fast MA" : "Prior low",
+              "fast",
+              "#ffc168",
+            ),
+            line(
+              run.config.strategy === "MA crossover" ? "Slow MA" : "Prior high",
+              "slow",
+              "#80a8f1",
+            ),
           ]
         : [
             line(
@@ -575,6 +592,12 @@ function App() {
   const [ds, setDs] = useState<Dataset[]>([]),
     [id, setId] = useState(""),
     [symbol, setSymbol] = useState(""),
+    [algos, setAlgos] = useState([
+      "MA crossover",
+      "Channel breakout",
+      "Channel reversal",
+    ]),
+    [comparison, setComparison] = useState<Run[]>([]),
     [fast, setFast] = useState(5),
     [slow, setSlow] = useState(20),
     [capital, setCapital] = useState(100000),
@@ -590,25 +613,37 @@ function App() {
   function pick(x: Dataset) {
     setAdjusted(!!x.has_actions);
     setId(x.id);
-    setSymbol(x.symbols[0]);
+    setSymbol("");
+    setComparison([]);
+    useDesk.setState({ run: null });
   }
   async function execute(x: string, s: string) {
     setBusy(true);
     fail("");
     try {
-      const r = await api("runs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataset: x,
-          symbol: s,
-          params: { fast, slow },
-          capital,
-          mode,
-          adjusted,
-        }),
-      });
-      setRun(r);
+      const completed: Run[] = [];
+      for (const strategy of algos) {
+        const r = await api("runs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dataset: x,
+            symbol: s || null,
+            params: { fast, slow },
+            capital,
+            mode,
+            adjusted,
+            strategy,
+          }),
+        });
+        completed.push(r);
+        setComparison([...completed]);
+        if (completed.length === 1) {
+          setRun(r);
+          setView("Equity");
+          setBlot(!!r.members);
+        }
+      }
       setBar(null);
     } catch (e) {
       fail(String(e));
@@ -680,7 +715,7 @@ function App() {
               </dl>
             </details>
           )}
-          <h2>MA crossover</h2>
+          <h2>Backtest selection</h2>
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -688,14 +723,38 @@ function App() {
             }}
           >
             <label>
-              Symbol
+              Run scope
               <select
                 value={symbol}
                 onChange={(e) => setSymbol(e.target.value)}
               >
+                <option value="">
+                  Entire dataset ({d?.symbols.length ?? 0} symbols)
+                </option>
                 {d?.symbols.map((s) => <option key={s}>{s}</option>)}
               </select>
             </label>
+            <fieldset>
+              <legend>Strategies</legend>
+              {["MA crossover", "Channel breakout", "Channel reversal"].map(
+                (name) => (
+                  <label key={name}>
+                    <input
+                      type="checkbox"
+                      checked={algos.includes(name)}
+                      onChange={(e) =>
+                        setAlgos(
+                          e.target.checked
+                            ? [...algos, name]
+                            : algos.filter((a) => a !== name),
+                        )
+                      }
+                    />
+                    {name}
+                  </label>
+                ),
+              )}
+            </fieldset>
             {(
               [
                 ["Fast bars", fast, setFast],
@@ -731,19 +790,67 @@ function App() {
                 Apply split, bonus and dividend data
               </label>
             )}
-            <button className="primary" disabled={!id || busy}>
+            <button className="primary" disabled={!id || busy || !algos.length}>
               {busy ? "Running…" : "Run backtest ↵"}
             </button>
           </form>
         </aside>
         <article>
           {err && <p role="alert">{err}</p>}
+          {comparison.length > 0 && (
+            <section>
+              <h2>Strategy comparison</h2>
+              <p>
+                Same starting capital per strategy. Basket capital is split
+                equally at the start and each stock keeps its own cash.
+              </p>
+              <table>
+                <thead>
+                  <tr>
+                    {[
+                      "Inspect strategy",
+                      "Stocks",
+                      "Gross return",
+                      "Gross P&L",
+                      "Max drawdown",
+                      "Fills",
+                    ].map((h) => (
+                      <th key={h}>{h}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {comparison.map((r) => (
+                    <tr key={r.id}>
+                      <td>
+                        <button
+                          onClick={() => {
+                            setRun(r);
+                            setView("Equity");
+                            setBar(null);
+                            setBlot(!!r.members);
+                          }}
+                        >
+                          {r.config.strategy}
+                        </button>
+                      </td>
+                      <td>{r.members?.length ?? 1}</td>
+                      <td>{fmt(100 * r.metrics.total_return)}%</td>
+                      <td>₹{fmt(r.metrics.gross_pnl)}</td>
+                      <td>{fmt(100 * r.metrics.max_drawdown)}%</td>
+                      <td>{r.fill_count ?? r.fills.length}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </section>
+          )}
           {!run ? (
             <section>
               <h1>Backtest detail</h1>
               <p>
-                Select a dataset and run MA crossover to inspect the equity
-                curve and fill ledger.
+                Select a dataset and run the selected strategies to inspect the
+                equity curve and fill ledger.
               </p>
             </section>
           ) : (
@@ -754,11 +861,16 @@ function App() {
                   HISTORICAL REPLAY
                 </small>
                 <h1>
-                  {run.config.symbol} <em>/</em> MA crossover
+                  {run.config.symbol ??
+                    "Basket · " + run.members?.length + " stocks"}{" "}
+                  <em>/</em> {run.config.strategy}
                 </h1>
                 <p>
                   {run.config.params.fast} / {run.config.params.slow} bars ·
-                  Next-open fills · Trials {run.trial_count}
+                  Next-open fills{" "}
+                  {run.trial_count
+                    ? "· Trials " + run.trial_count
+                    : "· Stock allocation detail"}
                 </p>
                 <p className="warn">
                   Gross simulation · zero fees and slippage · historical
@@ -779,7 +891,10 @@ function App() {
               </section>
               <section>
                 <nav>
-                  {["Equity", "Drawdown", "Price"].map((s) => (
+                  {(run.members
+                    ? ["Equity", "Drawdown"]
+                    : ["Equity", "Drawdown", "Price"]
+                  ).map((s) => (
                     <button
                       aria-pressed={view === s}
                       key={s}
@@ -793,9 +908,11 @@ function App() {
               </section>
               <section>
                 <nav>
-                  <button aria-pressed={!blot} onClick={() => setBlot(false)}>
-                    Fills ({run.fills.length})
-                  </button>
+                  {!run.members && (
+                    <button aria-pressed={!blot} onClick={() => setBlot(false)}>
+                      Fills ({run.fills.length})
+                    </button>
+                  )}
                   <button aria-pressed={blot} onClick={() => setBlot(true)}>
                     Bar ledger ({run.ledger.length})
                   </button>
@@ -807,10 +924,51 @@ function App() {
                   rows={blot ? run.ledger : run.fills}
                   select={(n) => {
                     setBar(n);
-                    setView("Price");
+                    setView(run.members ? "Equity" : "Price");
                   }}
                 />
               </section>
+              {run.members && (
+                <section>
+                  <h2>Stock contributions</h2>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Inspect symbol</th>
+                        <th>Bars</th>
+                        <th>Fills</th>
+                        <th>Gross P&L</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {run.members.map((m) => (
+                        <tr key={m.id}>
+                          <td>
+                            <button
+                              onClick={async () => {
+                                try {
+                                  const detail = await api("runs/" + m.id);
+                                  setRun(detail);
+                                  setBar(null);
+                                  setView("Price");
+                                  setBlot(false);
+                                } catch (e) {
+                                  fail(String(e));
+                                }
+                              }}
+                            >
+                              {m.symbol}
+                            </button>
+                          </td>
+                          <td>{m.bars}</td>
+                          <td>{m.fills}</td>
+                          <td>₹{fmt(m.gross_pnl)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </section>
+              )}
               {run.actions.length > 0 && (
                 <section>
                   <h2>Corporate actions</h2>
@@ -818,7 +976,7 @@ function App() {
                     rows={run.actions}
                     select={(n) => {
                       setBar(n);
-                      setView("Price");
+                      setView(run.members ? "Equity" : "Price");
                     }}
                   />
                 </section>

@@ -14,13 +14,20 @@ from pydantic import BaseModel, Field
 from . import data
 from .upstox_feed import router as upstox_router
 from .engine.replay import run
+from .engine.basket import aggregate
 from .strategies.ma import MovingAverage, Parameters
 
 lock = threading.RLock()
 HERE = Path(__file__).parent
 VERSION = hashlib.sha256(
     b"".join(
-        (HERE / name).read_bytes() for name in ("engine/replay.py", "strategies/ma.py")
+        (HERE / name).read_bytes()
+        for name in (
+            "engine/replay.py",
+            "engine/basket.py",
+            "strategies/ma.py",
+            "strategies/channel.py",
+        )
     )
 ).hexdigest()
 
@@ -45,7 +52,10 @@ async def invalid(request, exc):
 
 class RunRequest(BaseModel):
     dataset: str = Field(pattern="^[0-9a-f]{64}$")
-    symbol: str
+    symbol: str | None = None
+    strategy: Literal["MA crossover", "Channel breakout", "Channel reversal"] = (
+        "MA crossover"
+    )
     adjusted: bool = False
     mode: Literal["event", "vectorised"] = "vectorised"
     params: Parameters = Field(default_factory=Parameters)
@@ -113,7 +123,6 @@ def ingest(
 def simulate(req: RunRequest):
     config = dict(
         **req.model_dump(),
-        strategy=MovingAverage.name,
         engine=VERSION,
         costs="zero",
         execution="next_open",
@@ -131,13 +140,56 @@ def simulate(req: RunRequest):
                 raise HTTPException(404, "Dataset absent")
             bars = pd.read_parquet(
                 data.ROOT / (req.dataset + ".parquet"),
-                filters=[("symbol", "=", req.symbol)],
+                filters=[("symbol", "=", req.symbol)]
+                if req.symbol is not None
+                else None,
             )
             if bars.empty:
                 raise ValueError("Symbol absent from dataset")
             if req.adjusted and not json.loads(meta[0]).get("has_actions"):
                 raise ValueError("Map action columns on a raw dataset first")
-            result = run(bars, req.params, req.capital, req.mode, req.adjusted)
+            if req.symbol is not None:
+                result = run(
+                    bars, req.params, req.capital, req.mode, req.adjusted, req.strategy
+                )
+            else:
+                allocation = req.capital / bars.symbol.nunique()
+                members, details = [], []
+                db.execute("BEGIN TRANSACTION")
+                for symbol, part in bars.groupby("symbol"):
+                    member_config = dict(config, symbol=symbol, capital=allocation)
+                    member_key = data.digest(
+                        json.dumps(member_config, sort_keys=True).encode()
+                    )
+                    member = run(
+                        part.reset_index(drop=True),
+                        req.params,
+                        allocation,
+                        req.mode,
+                        req.adjusted,
+                        req.strategy,
+                    )
+                    member.update(
+                        id=member_key,
+                        config=member_config,
+                        synthetic=json.loads(meta[0])["synthetic"],
+                    )
+                    db.execute(
+                        "INSERT INTO runs VALUES (?,?) ON CONFLICT DO NOTHING",
+                        [member_key, json.dumps(member, allow_nan=False)],
+                    )
+                    members.append(member)
+                    details.append(
+                        dict(
+                            symbol=symbol,
+                            id=member_key,
+                            bars=len(part),
+                            fills=len(member["fills"]),
+                            **member["metrics"],
+                        )
+                    )
+                result = aggregate(members, req.capital)
+                result["members"] = details
             result.update(
                 id=key, config=config, synthetic=json.loads(meta[0])["synthetic"]
             )
@@ -145,6 +197,8 @@ def simulate(req: RunRequest):
                 "INSERT INTO runs VALUES (?,?)",
                 [key, json.dumps(result, allow_nan=False)],
             )
+            if req.symbol is None:
+                db.execute("COMMIT")
         db.execute("INSERT INTO trials(run_id) VALUES (?)", [key])
         result["trial_count"] = db.execute("SELECT count(*) FROM trials").fetchone()[0]
         return result

@@ -1,11 +1,14 @@
 """Single-symbol long/cash M1 ledger. All timestamps refer to bar labels."""
 
-from math import floor
+from math import floor, isfinite
+from ..strategies.channel import signals
 
 from ..strategies.ma import MovingAverage
 
 
-def run(bars, params, capital, mode="vectorised", adjusted=False):
+def run(
+    bars, params, capital, mode="vectorised", adjusted=False, strategy="MA crossover"
+):
     signal_bars = bars
     scale = None
     if adjusted:
@@ -16,7 +19,14 @@ def run(bars, params, capital, mode="vectorised", adjusted=False):
         adjusted_close = ratio.fillna(1).cumprod() * bars.close.iloc[0]
         signal_bars = bars.assign(close=adjusted_close)
         scale = adjusted_close / bars.close
-    fast, slow, targets = MovingAverage().signal(signal_bars, params, mode)
+    if strategy == "MA crossover":
+        fast, slow, targets = MovingAverage().signal(signal_bars, params, mode)
+    elif strategy in ("Channel breakout", "Channel reversal"):
+        fast, slow, targets = signals(
+            signal_bars.close, params, mode, strategy == "Channel reversal"
+        )
+    else:
+        raise ValueError("Unknown strategy")
     if scale is not None:
         fast, slow = fast / scale, slow / scale
     actions = []
@@ -80,8 +90,8 @@ def run(bars, params, capital, mode="vectorised", adjusted=False):
                 low=bar.low,
                 close=bar.close,
                 volume=bar.volume,
-                fast=None if i + 1 < params.fast else fast.iloc[i],
-                slow=None if i + 1 < params.slow else slow.iloc[i],
+                fast=None if not isfinite(fast.iloc[i]) else fast.iloc[i],
+                slow=None if not isfinite(slow.iloc[i]) else slow.iloc[i],
                 target=int(targets.iloc[i]),
                 cash=cash,
                 shares=shares,

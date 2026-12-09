@@ -35,7 +35,7 @@ def extract_round_trip_trades(
 ) -> list[dict[str, Any]]:
     """Pair fills into round-trip trades and compute MAE/MFE against underlying bar ledger."""
     trades: list[dict[str, Any]] = []
-    open_trade: dict[str, Any] | None = None
+    open_trades: dict[str, dict[str, Any]] = {}
 
     for fill in fills:
         qty = int(fill["quantity"])
@@ -45,11 +45,13 @@ def extract_round_trip_trades(
         fill_bar = int(fill["fill_bar"])
         price = float(fill.get("execution_price", fill["price"]))
         cost = float(fill.get("total_cost", 0.0))
+        sym = str(fill.get("symbol", "__default__"))
 
+        open_trade = open_trades.get(sym)
         if open_trade is None:
-            open_trade = {
-                "trade_id": len(trades) + 1,
-                "symbol": fill.get("symbol", ""),
+            open_trades[sym] = {
+                "trade_id": len(trades) + len(open_trades) + 1,
+                "symbol": str(fill.get("symbol", "")),
                 "direction": "LONG" if side == "BUY" else "SHORT",
                 "entry_bar": fill_bar,
                 "entry_time": fill["timestamp"],
@@ -75,13 +77,13 @@ def extract_round_trip_trades(
             if 0 <= open_trade["entry_bar"] <= exit_bar < len(ledger):
                 window = ledger[open_trade["entry_bar"] : exit_bar + 1]
                 if direction == "LONG":
-                    min_low = min(float(b["low"]) for b in window)
-                    max_high = max(float(b["high"]) for b in window)
+                    min_low = min(float(b.get("low", b.get("close", entry_px))) for b in window)
+                    max_high = max(float(b.get("high", b.get("close", entry_px))) for b in window)
                     mae = min(0.0, (min_low - entry_px) / entry_px)
                     mfe = max(0.0, (max_high - entry_px) / entry_px)
                 else:
-                    max_high = max(float(b["high"]) for b in window)
-                    min_low = min(float(b["low"]) for b in window)
+                    max_high = max(float(b.get("high", b.get("close", entry_px))) for b in window)
+                    min_low = min(float(b.get("low", b.get("close", entry_px))) for b in window)
                     mae = min(0.0, (entry_px - max_high) / entry_px)
                     mfe = max(0.0, (entry_px - min_low) / entry_px)
 
@@ -104,7 +106,7 @@ def extract_round_trip_trades(
                 "mae_pct": float(mae),
                 "mfe_pct": float(mfe),
             })
-            open_trade = None
+            open_trades.pop(sym, None)
     return trades
 
 

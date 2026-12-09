@@ -6,6 +6,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..schemas import ShortLegPolicy
 from ..strategies.channel import signals as channel_signals
 from ..strategies.ma import MovingAverage, Parameters
 from .signals import build_signal_frame
@@ -18,8 +19,12 @@ def extract_strategy_signal_frame(
     dataset_hash: str = "",
     params: dict[str, Any] | None = None,
     sector_map: dict[str, str] | None = None,
+    optional_data: dict[str, Any] | None = None,
+    position_mode: ShortLegPolicy = "LONG_ONLY",
 ) -> pd.DataFrame:
     """Compute causal score observations per (timestamp, symbol) without future lookahead."""
+    from ..signals.registry import STRATEGY_REGISTRY, get_strategy_plugin
+
     df = bars.copy()
     ts = pd.to_datetime(df["timestamp"], errors="raise")
     df["timestamp"] = (
@@ -27,6 +32,19 @@ def extract_strategy_signal_frame(
     )
     df = df.sort_values(["symbol", "timestamp"]).reset_index(drop=True)
     p = params or {}
+    opt = dict(optional_data or {})
+    if sector_map:
+        opt.setdefault("sector_map", sector_map)
+
+    sid_upper = strategy_id.strip().upper()
+    if sid_upper in STRATEGY_REGISTRY:
+        plug = get_strategy_plugin(sid_upper)
+        res = plug.transform(df, params=p, optional_data=opt, position_mode=position_mode)
+        if not res["available"]:
+            raise ValueError(res["data_status"])
+        sf = res["signals"].copy()
+        sf["dataset_hash"] = dataset_hash
+        return sf
 
     if strategy_id in ("MA crossover", "Channel breakout", "Channel reversal"):
         ma_params = Parameters(fast=int(p.get("fast", 5)), slow=int(p.get("slow", 20)))

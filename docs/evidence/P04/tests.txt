@@ -1,0 +1,26 @@
+=== PYTEST P4 ===
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: hypothesis-6.170.35, cov-7.1.0, anyio-4.16.0
+collecting ... collected 5 items
+
+workstation/tests/test_p4_strategies.py::P4StrategiesTests::test_all_20_strategies_missing_data_short_policy_and_prefix_invariance PASSED [ 20%]
+workstation/tests/test_p4_strategies.py::P4StrategiesTests::test_dependency_ordered_regimes_s09_s07_s08_s06 PASSED [ 40%]
+workstation/tests/test_p4_strategies.py::P4StrategiesTests::test_p4_api_end_to_end_integration PASSED [ 60%]
+workstation/tests/test_p4_strategies.py::P4StrategiesTests::test_registry_completeness_contracts_docs_and_no_alias PASSED [ 80%]
+workstation/tests/test_p4_strategies.py::P4StrategiesTests::test_specific_mechanisms_s12_s16_s17_s18_s20_and_null_seeds PASSED [100%]
+
+=============================== warnings summary ===============================
+workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
+  /home/kali/Videos/solid-sniffle/workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 5 passed, 1 warning in 28.47s =========================
+=== RUFF CHECK ===
+All checks passed!
+=== CORE UNITTEST ===
+=== WORKSTATION UNITTEST ===

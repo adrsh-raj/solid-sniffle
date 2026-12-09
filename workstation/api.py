@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import threading
 import uuid
 from contextlib import asynccontextmanager
@@ -9,11 +10,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
+import numpy as np
 import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import Field
+from pydantic import Field, ValidationError, model_validator
 
 from . import data, jobs
 from .data_layer.calendar import (
@@ -43,6 +45,7 @@ from .engine.costs import (
     get_effective_schedules,
     register_fee_schedule,
 )
+from .engine.metrics import compute_metrics
 from .engine.replay import run
 from .research_lab.combine import CombineMethod, combine_signals_walk_forward
 from .research_lab.diagnostics import compute_signal_diagnostics, orthogonalise_signal
@@ -64,6 +67,7 @@ from .schemas import (
     StrictModel,
     TaxonomySector,
 )
+from .signals.registry import STRATEGY_REGISTRY, get_strategy_plugin, list_strategies
 from .strategies.ma import MovingAverage, Parameters
 from .upstox_feed import router as upstox_router
 
@@ -104,13 +108,18 @@ async def invalid(request, exc):
     return JSONResponse({"detail": str(exc)}, status_code=422)
 
 
+@app.exception_handler(ValidationError)
+async def invalid_model(request, exc: ValidationError):
+    return JSONResponse({"detail": str(exc)}, status_code=422)
+
+
 class RunRequest(StrictModel):
     dataset: str = Field(pattern="^[0-9a-f]{64}$")
     symbol: str | None = None
-    strategy: Literal["MA crossover", "Channel breakout", "Channel reversal"] = "MA crossover"
+    strategy: str = "MA crossover"
     adjusted: bool = False
     mode: Literal["event", "vectorised"] = "vectorised"
-    params: Parameters = Field(default_factory=Parameters)
+    params: dict[str, Any] = Field(default_factory=lambda: Parameters().model_dump())
     capital: PositiveFloat = Field(100000.0, le=1e12)
     seed: int | None = None
     cost_model: str = "zero"
@@ -128,6 +137,19 @@ class RunRequest(StrictModel):
     multiplier: PositiveFloat = 1.0
     has_futures_chain: bool = False
     include_analytics: bool = False
+    optional_data: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def validate_strategy_and_params(self) -> RunRequest:
+        sid = self.strategy.strip()
+        if sid in ("MA crossover", "Channel breakout", "Channel reversal"):
+            Parameters(**(self.params or {}))
+        elif sid.upper() in STRATEGY_REGISTRY:
+            plug = get_strategy_plugin(sid)
+            plug.params_schema(**(self.params or {}))
+        else:
+            raise ValueError(f"Unknown strategy: {self.strategy}")
+        return self
 
 
 class CapacityRequest(StrictModel):
@@ -163,6 +185,34 @@ def strategy():
         "parameters": Parameters.model_json_schema(),
         "version": VERSION,
     }
+
+
+@app.get("/api/strategies")
+def list_all_strategies(
+    dataset_id: Annotated[str | None, Query()] = None,
+    position_mode: Annotated[ShortLegPolicy, Query()] = "LONG_ONLY",
+):
+    bars_sample = None
+    opt: dict[str, Any] = {}
+    if dataset_id:
+        _, bars_sample, sector_map = _load_dataset_bars_and_sectors(dataset_id)
+        opt["sector_map"] = sector_map
+    with lock, data.database() as db:
+        opt["linkage_graph"] = get_linkage_graph(data.ROOT)
+        cap_rows = db.execute("SELECT dataset_key, status FROM dataset_capabilities").fetchall()
+        avail_keys = {r[0]: r[1] for r in cap_rows}
+        if avail_keys.get("fno_chain") == "AVAILABLE":
+            opt["has_futures_chain"] = True
+    return {
+        "strategies": list_strategies(bars_sample, opt, position_mode=position_mode),
+        "baseline_strategies": ["MA crossover", "Channel breakout", "Channel reversal"],
+    }
+
+
+@app.get("/api/strategies/{strategy_id}")
+def strategy_detail(strategy_id: str):
+    plug = get_strategy_plugin(strategy_id)
+    return plug.metadata()
 
 
 @app.get("/api/datasets")
@@ -541,12 +591,30 @@ def _run_kwargs(req: RunRequest) -> dict[str, Any]:
     }
 
 
+def _sanitize_json_numbers(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(k): _sanitize_json_numbers(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json_numbers(v) for v in value]
+    if isinstance(value, np.generic):
+        value = value.item()
+    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    return value
+
+
 def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     schedules = get_effective_schedules(data.ROOT)
     if req.cost_model not in schedules:
         raise ValueError(f"Unknown cost schedule: {req.cost_model}")
+    dumped = req.model_dump()
+    if req.strategy in ("MA crossover", "Channel breakout", "Channel reversal"):
+        normalized_params = Parameters(**(req.params or {})).model_dump()
+        dumped["params"] = normalized_params
     config = {
-        **req.model_dump(),
+        **dumped,
         "engine": VERSION,
         "costs": schedules[req.cost_model]["version"],
         "execution": "next_open",
@@ -593,9 +661,56 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     raise ValueError("Map action columns on a raw dataset first")
                 if cancel_event and cancel_event.is_set():
                     raise InterruptedError("Cancelled during data load")
+
+                is_s_plugin = req.strategy.strip().upper() in STRATEGY_REGISTRY
+                plugin_targets_by_sym: dict[str, pd.Series] = {}
+                plugin_diag: dict[str, Any] = {}
+                if is_s_plugin:
+                    plug = get_strategy_plugin(req.strategy)
+                    inst_rows = db.execute("SELECT symbol, sector FROM instruments").fetchall()
+                    opt = {
+                        "sector_map": {str(r[0]): str(r[1]) for r in inst_rows if r[1]},
+                        "linkage_graph": get_linkage_graph(data.ROOT),
+                        "has_futures_chain": req.has_futures_chain,
+                        **(req.optional_data or {}),
+                    }
+                    sig_res = plug.transform(
+                        bars,
+                        params=req.params or {},
+                        optional_data=opt,
+                        position_mode=req.short_leg_policy,
+                    )
+                    if not sig_res["available"]:
+                        raise ValueError(sig_res["data_status"])
+                    sf = sig_res["signals"]
+                    plugin_diag = _sanitize_json_numbers(
+                        {
+                            "strategy_id": sig_res["strategy_id"],
+                            "variant": sig_res["variant"],
+                            "data_status": sig_res["data_status"],
+                            **sig_res["diagnostics"],
+                        }
+                    )
+                    is_overlay = sig_res["output_type"] == "overlay"
+                    for sym_k, s_part in sf.groupby("symbol", sort=False):
+                        raw_sc = s_part["normalised_score"].astype(float)
+                        if is_overlay:
+                            tgt_vals = raw_sc.apply(lambda v: 1 if pd.notna(v) and v >= 0.5 else 0)
+                        else:
+                            tgt_vals = raw_sc.apply(lambda v: 1 if pd.notna(v) and v > 0.05 else (-1 if pd.notna(v) and v < -0.05 else 0))
+                        plugin_targets_by_sym[str(sym_k)] = tgt_vals.reset_index(drop=True)
+
+                run_param_obj = (
+                    Parameters() if is_s_plugin else Parameters(**(req.params or {}))
+                )
+                run_strat_name = "MA crossover" if is_s_plugin else req.strategy
+
                 if req.symbol is not None:
+                    sym_kwargs = dict(extra_kwargs)
+                    if is_s_plugin:
+                        sym_kwargs["custom_targets"] = plugin_targets_by_sym[req.symbol]
                     result = run(
-                        bars, req.params, req.capital, req.mode, req.adjusted, req.strategy, **extra_kwargs
+                        bars, run_param_obj, req.capital, req.mode, req.adjusted, run_strat_name, **sym_kwargs
                     )
                 else:
                     allocation = req.capital / bars.symbol.nunique()
@@ -609,14 +724,17 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                             member_key = data.digest(
                                 json.dumps(member_config, sort_keys=True).encode()
                             )
+                            sym_kwargs = dict(extra_kwargs)
+                            if is_s_plugin:
+                                sym_kwargs["custom_targets"] = plugin_targets_by_sym[str(symbol)]
                             member = run(
                                 part.reset_index(drop=True),
-                                req.params,
+                                run_param_obj,
                                 allocation,
                                 req.mode,
                                 req.adjusted,
-                                req.strategy,
-                                **extra_kwargs,
+                                run_strat_name,
+                                **sym_kwargs,
                             )
                             member.update(
                                 id=member_key,
@@ -639,10 +757,18 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                             )
                         result = aggregate(members, req.capital)
                         result["members"] = details
+                        if req.include_analytics and result.get("ledger"):
+                            all_fills = sorted(
+                                [f for m in members for f in (m.get("fills") or [])],
+                                key=lambda x: (str(x.get("timestamp", "")), str(x.get("symbol", ""))),
+                            )
+                            result["analytics"] = compute_metrics(result["ledger"], all_fills, req.capital)
                         db.execute("COMMIT")
                     except Exception:
                         db.execute("ROLLBACK")
                         raise
+                if is_s_plugin:
+                    result["strategy_diagnostics"] = plugin_diag
                 if cancel_event and cancel_event.is_set():
                     raise InterruptedError("Cancelled before publishing run")
                 sched_info = schedules[req.cost_model]
@@ -671,6 +797,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                         "badges": badges,
                     },
                 )
+                result = _sanitize_json_numbers(result)
                 db.execute(
                     "INSERT INTO runs VALUES (?,?) ON CONFLICT DO NOTHING",
                     [key, json.dumps(result, allow_nan=False)],
@@ -684,7 +811,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
             status="succeeded",
             seed=req.seed,
             code_version=code_ver,
-            params=req.params.model_dump(),
+            params=dumped["params"],
             root=data.ROOT,
         )
         with lock, data.database() as db:
@@ -700,7 +827,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
             status="cancelled",
             seed=req.seed,
             code_version=code_ver,
-            params=req.params.model_dump(),
+            params=dumped["params"],
             error=str(exc),
             root=data.ROOT,
         )
@@ -715,7 +842,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
             status="failed",
             seed=req.seed,
             code_version=code_ver,
-            params=req.params.model_dump(),
+            params=dumped["params"],
             error=str(exc),
             root=data.ROOT,
         )

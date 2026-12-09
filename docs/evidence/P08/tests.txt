@@ -1,0 +1,23 @@
+=== PYTEST P8 ===
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: hypothesis-6.170.35, cov-7.1.0, anyio-4.16.0
+collecting ... collected 2 items
+
+workstation/tests/test_p8_ic_governance.py::P8ICGovernanceTests::test_p8_api_end_to_end_blocking_incubation_journal_meeting_and_pdf_html_memos PASSED [ 50%]
+workstation/tests/test_p8_ic_governance.py::P8ICGovernanceTests::test_preregistration_scorecard_missing_zero_and_hard_blocks PASSED [100%]
+
+=============================== warnings summary ===============================
+workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
+  /home/kali/Videos/solid-sniffle/workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+========================= 2 passed, 1 warning in 6.82s =========================
+=== RUFF CHECK P8 ===
+All checks passed!
+=== CORE UNITTEST ===
+=== WORKSTATION UNITTEST ===

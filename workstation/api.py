@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, File, Form, HTTPException, Query, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError, model_validator
 
@@ -59,6 +59,26 @@ from .engine.costs import (
 )
 from .engine.metrics import compute_metrics
 from .engine.replay import run
+from .ic import (
+    amend_preregistration,
+    build_and_save_dossier,
+    create_journal_entry,
+    create_preregistration,
+    evaluate_incubation_and_kill_criteria,
+    export_ic_memo_html,
+    export_ic_memo_pdf,
+    get_dossier,
+    ic_meeting_view,
+    list_dossiers,
+    list_ic_decisions,
+    list_model_risk_register,
+    list_preregistrations,
+    record_ic_decision,
+    record_paper_observation,
+    search_journal,
+    submit_post_mortem,
+    upsert_model_risk,
+)
 from .portfolio import (
     OptimizerName,
     PortfolioConstraints,
@@ -1753,6 +1773,248 @@ def delete_workspace_endpoint(workspace_id: str):
     if not delete_workspace(workspace_id, root=data.ROOT):
         raise HTTPException(404, "Workspace absent")
     return {"deleted": workspace_id}
+
+
+class PreRegistrationRequest(StrictModel):
+    strategy_id: str
+    dataset_id: str = Field(pattern="^[0-9a-f]{64}$")
+    hypothesis: str = Field(min_length=10)
+    success_criteria: dict[str, Any] = Field(default_factory=dict)
+    planned_trials: int = Field(ge=1)
+
+
+class PreRegAmendRequest(StrictModel):
+    new_hypothesis: str | None = None
+    new_success_criteria: dict[str, Any] | None = None
+    new_planned_trials: int | None = None
+    reason: str = Field(min_length=5)
+
+
+class DossierCreateRequest(StrictModel):
+    strategy_id: str
+    run_id: str | None = None
+    validation_report_id: str | None = None
+    prereg_id: str | None = None
+    icir: float | None = None
+    capacity_score: float | None = None
+    diversification_corr: float | None = None
+    custom_weights: dict[str, float] | None = None
+    hypothesis_override: str | None = None
+    rationale_override: str | None = None
+    kill_criteria: dict[str, float] | None = None
+
+
+class ICDecisionRequest(StrictModel):
+    dossier_id: str
+    target_stage: Literal["RESEARCH", "INCUBATION", "PILOT", "SCALED", "RETIRED"]
+    verdict: Literal["APPROVE", "CONDITIONAL", "REJECT", "RETIRE"]
+    reviewer_role: Literal["Researcher", "Risk", "PM"]
+    reviewer: str = Field(min_length=2)
+    notes: str = Field(min_length=3)
+
+
+class PaperObservationRequest(StrictModel):
+    strategy_id: str
+    obs_date: str
+    realized_return: FiniteFloat
+    realized_ic: FiniteFloat | None = None
+    predicted_return: FiniteFloat = 0.0
+    source: str = "paper_forward_ledger"
+
+
+class PostMortemRequest(StrictModel):
+    root_cause: str = Field(min_length=5)
+    lessons_learned: str = Field(min_length=5)
+    reviewer: str = Field(min_length=2)
+
+
+class JournalEntryRequest(StrictModel):
+    title: str = Field(min_length=3)
+    body: str = Field(min_length=3)
+    strategy_id: str = ""
+    run_ids: list[str] = Field(default_factory=list)
+    tags: list[str] = Field(default_factory=list)
+
+
+class ModelRiskRequest(StrictModel):
+    model_id: str
+    owner: str
+    version: str
+    assumptions: str
+    limitations: str
+    status: str = "ACTIVE"
+
+
+@app.post("/api/ic/preregistrations")
+def create_prereg_endpoint(req: PreRegistrationRequest):
+    return create_preregistration(
+        strategy_id=req.strategy_id,
+        dataset_id=req.dataset_id,
+        hypothesis=req.hypothesis,
+        success_criteria=req.success_criteria,
+        planned_trials=req.planned_trials,
+        root=data.ROOT,
+    )
+
+
+@app.post("/api/ic/preregistrations/{prereg_id}/amend")
+def amend_prereg_endpoint(prereg_id: str, req: PreRegAmendRequest):
+    try:
+        return amend_preregistration(
+            prereg_id,
+            new_hypothesis=req.new_hypothesis,
+            new_success_criteria=req.new_success_criteria,
+            new_planned_trials=req.new_planned_trials,
+            reason=req.reason,
+            root=data.ROOT,
+        )
+    except KeyError:
+        raise HTTPException(404, "Pre-registration absent") from None
+
+
+@app.get("/api/ic/preregistrations")
+def list_prereg_endpoint(strategy_id: str | None = None):
+    return list_preregistrations(strategy_id=strategy_id, root=data.ROOT)
+
+
+@app.post("/api/ic/dossiers")
+def create_dossier_endpoint(req: DossierCreateRequest):
+    return _sanitize_json_numbers(
+        build_and_save_dossier(
+            strategy_id=req.strategy_id,
+            run_id=req.run_id,
+            validation_report_id=req.validation_report_id,
+            prereg_id=req.prereg_id,
+            icir=req.icir,
+            capacity_score=req.capacity_score,
+            diversification_corr=req.diversification_corr,
+            custom_weights=req.custom_weights,
+            hypothesis_override=req.hypothesis_override,
+            rationale_override=req.rationale_override,
+            kill_criteria=req.kill_criteria,
+            root=data.ROOT,
+        )
+    )
+
+
+@app.get("/api/ic/dossiers")
+def list_dossiers_endpoint():
+    return list_dossiers(root=data.ROOT)
+
+
+@app.get("/api/ic/dossiers/{dossier_id}")
+def get_dossier_endpoint(dossier_id: str):
+    d = get_dossier(dossier_id, root=data.ROOT)
+    if not d:
+        raise HTTPException(404, "Dossier absent")
+    return d
+
+
+@app.post("/api/ic/decisions")
+def record_ic_decision_endpoint(req: ICDecisionRequest):
+    return record_ic_decision(
+        dossier_id=req.dossier_id,
+        target_stage=req.target_stage,
+        verdict=req.verdict,
+        reviewer_role=req.reviewer_role,
+        reviewer=req.reviewer,
+        notes=req.notes,
+        root=data.ROOT,
+    )
+
+
+@app.get("/api/ic/decisions")
+def list_ic_decisions_endpoint(dossier_id: str | None = None):
+    return list_ic_decisions(dossier_id=dossier_id, root=data.ROOT)
+
+
+@app.post("/api/ic/incubation/observe")
+def observe_incubation_endpoint(req: PaperObservationRequest):
+    return record_paper_observation(
+        strategy_id=req.strategy_id,
+        obs_date=req.obs_date,
+        realized_return=req.realized_return,
+        realized_ic=req.realized_ic,
+        predicted_return=req.predicted_return,
+        source=req.source,
+        root=data.ROOT,
+    )
+
+
+@app.get("/api/ic/incubation/{strategy_id}")
+def evaluate_incubation_endpoint(strategy_id: str):
+    return _sanitize_json_numbers(evaluate_incubation_and_kill_criteria(strategy_id=strategy_id, root=data.ROOT))
+
+
+@app.post("/api/ic/dossiers/{dossier_id}/post-mortem")
+def submit_post_mortem_endpoint(dossier_id: str, req: PostMortemRequest):
+    return submit_post_mortem(
+        dossier_id=dossier_id,
+        root_cause=req.root_cause,
+        lessons_learned=req.lessons_learned,
+        reviewer=req.reviewer,
+        root=data.ROOT,
+    )
+
+
+@app.post("/api/ic/journal")
+def create_journal_endpoint(req: JournalEntryRequest):
+    return create_journal_entry(
+        title=req.title,
+        body=req.body,
+        strategy_id=req.strategy_id,
+        run_ids=req.run_ids,
+        tags=req.tags,
+        root=data.ROOT,
+    )
+
+
+@app.get("/api/ic/journal")
+def search_journal_endpoint(q: str = "", strategy_id: str | None = None):
+    return search_journal(query=q, strategy_id=strategy_id, root=data.ROOT)
+
+
+@app.post("/api/ic/model-risk")
+def upsert_model_risk_endpoint(req: ModelRiskRequest):
+    return upsert_model_risk(
+        model_id=req.model_id,
+        owner=req.owner,
+        version=req.version,
+        assumptions=req.assumptions,
+        limitations=req.limitations,
+        status=req.status,
+        root=data.ROOT,
+    )
+
+
+@app.get("/api/ic/model-risk")
+def list_model_risk_endpoint():
+    return list_model_risk_register(root=data.ROOT)
+
+
+@app.get("/api/ic/meeting")
+def ic_meeting_endpoint(book_run_ids: Annotated[list[str] | None, Query()] = None):
+    return _sanitize_json_numbers(ic_meeting_view(book_run_ids=book_run_ids, root=data.ROOT))
+
+
+@app.get("/api/ic/dossiers/{dossier_id}/memo")
+def export_ic_memo_endpoint(
+    dossier_id: str,
+    fmt: Annotated[Literal["html", "pdf"], Query(alias="format")] = "html",
+):
+    dos = get_dossier(dossier_id, root=data.ROOT)
+    if not dos:
+        raise HTTPException(404, "Dossier absent")
+    decs = list_ic_decisions(dossier_id=dossier_id, root=data.ROOT)
+    if fmt == "pdf":
+        pdf_bytes = export_ic_memo_pdf(dos, decs)
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={"Content-Disposition": f'attachment; filename="ic_memo_{dossier_id}.pdf"'},
+        )
+    html_str = export_ic_memo_html(dos, decs)
+    return Response(content=html_str, media_type="text/html")
 
 
 @app.get("/api/runs/{key}")

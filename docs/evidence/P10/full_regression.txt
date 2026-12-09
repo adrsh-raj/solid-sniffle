@@ -1,0 +1,129 @@
+=== RUFF CHECK (P1-P10 MODULES & TESTS) ===
+All checks passed!
+=== FRONTEND TYPECHECK & BUILD ===
+(node:260409) [DEP0169] DeprecationWarning: `url.parse()` behavior is not standardized and prone to errors that have security implications. Use the WHATWG URL API instead. CVEs are not issued for `url.parse()` vulnerabilities.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+
+> quantdesk-terminal@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v6.4.1 building for production...
+transforming...
+✓ 595 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                     0.40 kB │ gzip:   0.29 kB
+dist/assets/index-BwGQi6uL.css      6.52 kB │ gzip:   2.05 kB
+dist/assets/index-DmjvDXl8.js   1,321.92 kB │ gzip: 428.56 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 3.97s
+=== CORE UNITTEST ===
+test_gate_and_reconciliation (test_pipeline.PipelineTests.test_gate_and_reconciliation) ... ok
+test_hand_calculated_split_dividend_and_partial_fill (test_pipeline.PipelineTests.test_hand_calculated_split_dividend_and_partial_fill) ... ok
+test_historical_subset_rejected_and_late_receipts_hidden (test_pipeline.PipelineTests.test_historical_subset_rejected_and_late_receipts_hidden) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f5bf9b6df30>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_holdout_and_idempotent_replay (test_pipeline.PipelineTests.test_holdout_and_idempotent_replay) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f5bf99b27a0>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_visibility_and_removed_member (test_pipeline.PipelineTests.test_visibility_and_removed_member) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f5bf99b2890>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_archive_fallback_after_old_failed_attempt (test_universe.UniverseTests.test_archive_fallback_after_old_failed_attempt) ... ok
+test_cache_refresh_failure_and_history (test_universe.UniverseTests.test_cache_refresh_failure_and_history) ... ok
+test_diagnostic_on_two_invalid_responses (test_universe.UniverseTests.test_diagnostic_on_two_invalid_responses) ... ok
+test_reject_invalid_inputs (test_universe.UniverseTests.test_reject_invalid_inputs) ... ok
+test_duplicates_and_bad_prices (test_upstox.UpstoxDailyTests.test_duplicates_and_bad_prices) ... ok
+test_visibility_and_fingerprint (test_upstox.UpstoxDailyTests.test_visibility_and_fingerprint) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.614s
+
+OK
+=== WORKSTATION FULL SUITE ===
+test_basket_uses_one_capital_and_keeps_idle_sleeves (test_basket.BasketTests.test_basket_uses_one_capital_and_keeps_idle_sleeves) ... ok
+test_saved_receipt_fetch_and_industry_filter (test_feed.FeedTests.test_saved_receipt_fetch_and_industry_filter) ... ok
+test_accounting_and_metrics (test_m1.WorkstationTests.test_accounting_and_metrics) ... ok
+test_actions_apply_before_open_without_rewriting_earlier_bars (test_m1.WorkstationTests.test_actions_apply_before_open_without_rewriting_earlier_bars) ... ok
+test_calendar_is_versioned (test_m1.WorkstationTests.test_calendar_is_versioned) ... ok
+test_future_mutation_and_engine_parity (test_m1.WorkstationTests.test_future_mutation_and_engine_parity) ... ok
+test_import_formats_cache_and_validation (test_m1.WorkstationTests.test_import_formats_cache_and_validation) ... ok
+test_zero_volume_and_end_mark (test_m1.WorkstationTests.test_zero_volume_and_end_mark) ... ok
+test_all_twenty_browser_flows_plus_restart_recovery_and_reproducibility (test_p10_acceptance.P10AcceptanceTests.test_all_twenty_browser_flows_plus_restart_recovery_and_reproducibility) ... ok
+test_static_no_live_order_routing_and_secrets_hygiene (test_p10_acceptance.P10AcceptanceTests.test_static_no_live_order_routing_and_secrets_hygiene) ... /usr/local/lib/python3.11/pathlib.py:573: ResourceWarning: unclosed file <_io.TextIOWrapper name=10 encoding='UTF-8'>
+  return self._cached_cparts
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.11/pathlib.py:573: ResourceWarning: unclosed file <_io.TextIOWrapper name=11 encoding='UTF-8'>
+  return self._cached_cparts
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_conflicting_vs_identical_duplicates (test_p1_foundation.P1FoundationTests.test_conflicting_vs_identical_duplicates) ... ok
+test_duckdb_migrations_and_partitioned_parquet (test_p1_foundation.P1FoundationTests.test_duckdb_migrations_and_partitioned_parquet) ... ok
+test_job_queue_cancel_recovery_and_trial_persistence (test_p1_foundation.P1FoundationTests.test_job_queue_cancel_recovery_and_trial_persistence) ... ok
+test_p1_api_endpoints_and_nonfinite_rejection (test_p1_foundation.P1FoundationTests.test_p1_api_endpoints_and_nonfinite_rejection) ... ok
+test_pit_future_rejection_and_historical_membership (test_p1_foundation.P1FoundationTests.test_pit_future_rejection_and_historical_membership) ... ok
+test_quality_diagnostics_and_unsupported_actions (test_p1_foundation.P1FoundationTests.test_quality_diagnostics_and_unsupported_actions) ... ok
+test_schemas_reject_nonfinite_and_validate_contracts (test_p1_foundation.P1FoundationTests.test_schemas_reject_nonfinite_and_validate_contracts) ... ok
+test_synthetic_generator_determinism_and_labels (test_p1_foundation.P1FoundationTests.test_synthetic_generator_determinism_and_labels) ... ok
+test_taxonomy_linkage_scope_and_capabilities (test_p1_foundation.P1FoundationTests.test_taxonomy_linkage_scope_and_capabilities) ... ok
+test_versioned_nse_calendar_and_gaps (test_p1_foundation.P1FoundationTests.test_versioned_nse_calendar_and_gaps) ... ok
+test_hand_calculated_india_cost_components_and_modes (test_p1_p2_remediation.P1P2RemediationTests.test_hand_calculated_india_cost_components_and_modes) ... ok
+test_hypothesis_accounting_and_parity_invariants (test_p1_p2_remediation.P1P2RemediationTests.test_hypothesis_accounting_and_parity_invariants) ... ok
+test_multi_year_calendar_registry_states_and_blocking (test_p1_p2_remediation.P1P2RemediationTests.test_multi_year_calendar_registry_states_and_blocking) ... ok
+test_upstox_chunking_auth_fail_fast_and_isin_master (test_p1_p2_remediation.P1P2RemediationTests.test_upstox_chunking_auth_fail_fast_and_isin_master) ... ok
+test_capacity_curve_and_liquidation_days (test_p2_engine.P2EngineTests.test_capacity_curve_and_liquidation_days) ... ok
+test_full_event_vectorised_parity (test_p2_engine.P2EngineTests.test_full_event_vectorised_parity) ... ok
+test_hand_calculated_ledger_and_accounting_invariants (test_p2_engine.P2EngineTests.test_hand_calculated_ledger_and_accounting_invariants) ... ok
+test_india_cost_model_slippage_and_stress (test_p2_engine.P2EngineTests.test_india_cost_model_slippage_and_stress) ... ok
+test_lookahead_detector_and_negative_control (test_p2_engine.P2EngineTests.test_lookahead_detector_and_negative_control) ... ok
+test_metrics_against_hand_calculated_values (test_p2_engine.P2EngineTests.test_metrics_against_hand_calculated_values) ... ok
+test_no_live_order_placement_code (test_p2_engine.P2EngineTests.test_no_live_order_placement_code) ... ok
+test_p2_api_runs_costs_capacity_and_cache (test_p2_engine.P2EngineTests.test_p2_api_runs_costs_capacity_and_cache) ... ok
+test_short_leg_policy_and_corp_actions (test_p2_engine.P2EngineTests.test_short_leg_policy_and_corp_actions) ... ok
+test_forward_returns_execution_alignment_and_numerical_fixture (test_p3_research_lab.P3ResearchLabTests.test_forward_returns_execution_alignment_and_numerical_fixture) ... ok
+test_orthogonalisation_and_chronological_signal_combination (test_p3_research_lab.P3ResearchLabTests.test_orthogonalisation_and_chronological_signal_combination) ... ok
+test_p3_api_endpoints (test_p3_research_lab.P3ResearchLabTests.test_p3_api_endpoints) ... ok
+test_planted_positive_inverted_constant_missing_and_prefix_invariance (test_p3_research_lab.P3ResearchLabTests.test_planted_positive_inverted_constant_missing_and_prefix_invariance) ... ok
+test_single_instrument_time_series_diagnostics (test_p3_research_lab.P3ResearchLabTests.test_single_instrument_time_series_diagnostics) ... ok
+test_all_20_strategies_missing_data_short_policy_and_prefix_invariance (test_p4_strategies.P4StrategiesTests.test_all_20_strategies_missing_data_short_policy_and_prefix_invariance) ... Some rows of transmat_ have zero sum because no transition from the state was ever observed.
+Model is not converging.  Current: -11.295272192239555 is not greater than -11.294601324755156. Delta is -0.0006708674843984852
+Some rows of transmat_ have zero sum because no transition from the state was ever observed.
+ok
+test_dependency_ordered_regimes_s09_s07_s08_s06 (test_p4_strategies.P4StrategiesTests.test_dependency_ordered_regimes_s09_s07_s08_s06) ... Model is not converging.  Current: -150.72092144263 is not greater than -150.72091795538708. Delta is -3.4872429068855126e-06
+ok
+test_p4_api_end_to_end_integration (test_p4_strategies.P4StrategiesTests.test_p4_api_end_to_end_integration) ... Model is not converging.  Current: -26.0346922928518 is not greater than -26.034673731373744. Delta is -1.856147805767705e-05
+Model is not converging.  Current: -26.0346922928518 is not greater than -26.034673731373744. Delta is -1.856147805767705e-05
+ok
+test_registry_completeness_contracts_docs_and_no_alias (test_p4_strategies.P4StrategiesTests.test_registry_completeness_contracts_docs_and_no_alias) ... ok
+test_specific_mechanisms_s12_s16_s17_s18_s20_and_null_seeds (test_p4_strategies.P4StrategiesTests.test_specific_mechanisms_s12_s16_s17_s18_s20_and_null_seeds) ... Model is not converging.  Current: -76.17462825518923 is not greater than -76.1742331439263. Delta is -0.0003951112629323461
+ok
+test_all_seven_optimizers_constraints_shadow_prices_lot_rounding_and_fallback (test_p5_portfolio_risk.P5PortfolioRiskTests.test_all_seven_optimizers_constraints_shadow_prices_lot_rounding_and_fallback) ... ok
+test_barra_factor_risk_model_reconciliation_and_attribution (test_p5_portfolio_risk.P5PortfolioRiskTests.test_barra_factor_risk_model_reconciliation_and_attribution) ... ok
+test_independent_risk_engine_sizing_tail_stress_and_ablation (test_p5_portfolio_risk.P5PortfolioRiskTests.test_independent_risk_engine_sizing_tail_stress_and_ablation) ... ok
+test_p5_api_endpoints_integration (test_p5_portfolio_risk.P5PortfolioRiskTests.test_p5_api_endpoints_integration) ... ok
+test_monte_carlo_placebo_cost_stress_and_multi_seed_null (test_p6_validation.P6ValidationTests.test_monte_carlo_placebo_cost_stress_and_multi_seed_null) ... ok
+test_p6_api_holdout_lock_unlock_and_full_validation (test_p6_validation.P6ValidationTests.test_p6_api_holdout_lock_unlock_and_full_validation) ... ok
+test_psr_dsr_mintrl_exact_reference_math_and_cscv_pbo (test_p6_validation.P6ValidationTests.test_psr_dsr_mintrl_exact_reference_math_and_cscv_pbo) ... ok
+test_purged_cv_cpcv_walk_forward_and_trial_persistence (test_p6_validation.P6ValidationTests.test_purged_cv_cpcv_walk_forward_and_trial_persistence) ... ok
+test_compare_incompatibility_diff_and_marginal_contribution (test_p7_comparison.P7ComparisonTests.test_compare_incompatibility_diff_and_marginal_contribution) ... ok
+test_netted_combination_pareto_bayesian_and_api_workspaces (test_p7_comparison.P7ComparisonTests.test_netted_combination_pareto_bayesian_and_api_workspaces) ... ok
+test_p8_api_end_to_end_blocking_incubation_journal_meeting_and_pdf_html_memos (test_p8_ic_governance.P8ICGovernanceTests.test_p8_api_end_to_end_blocking_incubation_journal_meeting_and_pdf_html_memos) ... ok
+test_preregistration_scorecard_missing_zero_and_hard_blocks (test_p8_ic_governance.P8ICGovernanceTests.test_preregistration_scorecard_missing_zero_and_hard_blocks) ... ok
+test_terminal_ui_renders_executes_commands_and_switches_panels (test_p9_terminal_ui.P9TerminalUITests.test_terminal_ui_renders_executes_commands_and_switches_panels) ... ok
+test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe (test_upstox_institutional.UpstoxInstitutionalTests.test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe) ... /home/kali/Videos/solid-sniffle/workstation/.venv/lib/python3.11/site-packages/pandas/core/generic.py:283: ResourceWarning: unclosed file <_io.TextIOWrapper name=10 encoding='UTF-8'>
+  object.__setattr__(self, "_flags", Flags(self, allows_duplicate_labels=True))
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_token_redacted_in_errors (test_upstox_institutional.UpstoxInstitutionalTests.test_token_redacted_in_errors) ... ok
+
+----------------------------------------------------------------------
+Ran 58 tests in 135.810s
+
+OK

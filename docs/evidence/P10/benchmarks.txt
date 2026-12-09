@@ -1,0 +1,16 @@
+CPU(s):                                  8
+On-line CPU(s) list:                     0-7
+Model name:                              Intel(R) Core(TM) i5-10200H CPU @ 2.40GHz
+CPU(s) scaling MHz:                      98%
+NUMA node0 CPU(s):                       0-7
+               total        used        free      shared  buff/cache   available
+Mem:            15Gi       6.9Gi       2.2Gi       873Mi       7.5Gi       8.5Gi
+Hardware: x86_64 | CPU cores=8 | Python=3.11.9
+BENCH backtest symbols=  1 periods=252 bars=  252 | gen=0.013s run=0.063s
+BENCH backtest symbols= 50 periods=120 bars= 6000 | gen=0.253s run=1.626s
+BENCH backtest symbols=200 periods=120 bars=24000 | gen=1.103s run=6.835s
+BENCH backtest symbols=500 periods=120 bars=60000 | gen=2.558s run=16.805s
+BENCH param_search combinations=25 bars=252 | elapsed=1.278s
+BENCH multi_strategy_compare runs=5 bars=252 | elapsed=0.181s
+BENCH factor_risk_covariance symbols=200 dates=65 | elapsed=3.582s
+Peak process RSS: 458.79 MB

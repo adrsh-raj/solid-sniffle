@@ -2,7 +2,15 @@
 
 ## QuantDesk research workstation
 
-Run `make workstation` and open http://127.0.0.1:8767. Import CSV, Parquet or saved Upstox bars, run a next-open MA crossover and inspect each fill against the bar ledger. Setup, architecture, assumptions and milestone scope are in [the workstation guide](workstation/README.md).
+Run `make workstation` and open http://127.0.0.1:8767. The workstation provides:
+- **Multi-year Data Layer** (`workstation/data_layer`): CSV/Parquet importer, Upstox historical primary feed + optional historical Kite adapter, DuckDB catalog & PIT `available_at` as-of queries, multi-year NSE calendar registry, 19-sector Indian taxonomy, capability matrix, deterministic synthetic generator.
+- **Engine & Cost Model** (`workstation/engine`): Parity-verified event & vectorised execution (next-open fills, partial-fill ADV participation, lot rounding, Decimal/paise NAV reconciliation), versioned India statutory cost schedules (`VERIFIED_HISTORICAL` / `USER_CONFIGURED` / `ILLUSTRATIVE`), capacity curves, Section 13 metrics.
+- **Signal Research Lab** (`workstation/research_lab`) & **20 Original Strategies** (`S01`–`S20` in `workstation/signals`, documented in `docs/strategies/S01.md`..`S20.md`): Spearman IC/ICIR/HAC/decay/quantiles, single-asset TS diagnostics, train-only orthogonalisation & 7 walk-forward combiners.
+- **Portfolio & Independent Risk** (`workstation/portfolio`, `workstation/risk`): 7 optimisers (incl. `cvxpy` Shrinkage MVO, Black-Litterman, Cost-Aware w/ shadow prices & executable lot rounding), Barra factor risk model (`Sigma = B F B^T + D`), Brinson/factor/cost attribution, independent risk gate, drawdown hysteresis ladder, Historical/CF/EVT VaR & stress suite.
+- **Validation, Comparison & IC Governance** (`workstation/validation`, `workstation/comparison`, `workstation/ic`): PSR/DSR/MinTRL, CSCV PBO, purged/embargoed CV & CPCV, walk-forward, locked final holdout, Monte Carlo & placebos, shared-capital netted combination explorer + Pareto, hash-locked pre-registration, 100-pt scorecard w/ hard integrity gates, PAPER-ONLY stage promotion, HTML/PDF IC memos.
+- **Bloomberg-Style Institutional Terminal UI** (`workstation/frontend`): Command bar (`Ctrl+K`: `BT`, `IC`, `OPT`, `WF`, `CMP`, `RISK`, `DOSSIER`, `MEMO`), `F1–F8` dockable panels, ECharts candlesticks + trade markers, virtualized blotter, persistent workspaces, Lakh/Crore formatting, CSV/SVG/PNG/JSON/HTML/PDF exports.
+
+Additional guides: [Validation framework](docs/validation.md), [IC governance process](docs/ic_process.md), [Adding a strategy](docs/adding_a_strategy.md), [Honest limitations](docs/limitations.md), and [Workstation architecture](workstation/README.md).
 
 
 Quantdesk is an Indian multi-asset research platform under development. The runnable mandate is long-only Nifty 200 equities with weekly rebalancing. The architecture also covers individual equities, industry and custom groups, MCX commodity contracts and NSE currency derivatives. Upstox supplies supported price feeds. The architecture lists the exchange and benchmark sources for each segment.

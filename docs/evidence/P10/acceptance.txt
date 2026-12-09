@@ -1,0 +1,15 @@
+=== PYTEST P10 20-FLOW E2E & SAFETY AUDIT ===
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: hypothesis-6.170.35, cov-7.1.0, anyio-4.16.0
+collecting ... collected 2 items
+
+workstation/tests/test_p10_acceptance.py::P10AcceptanceTests::test_all_twenty_browser_flows_plus_restart_recovery_and_reproducibility PASSED [ 50%]
+workstation/tests/test_p10_acceptance.py::P10AcceptanceTests::test_static_no_live_order_routing_and_secrets_hygiene PASSED [100%]
+
+============================== 2 passed in 27.57s ==============================
+=== RUFF CHECK P10 ===
+All checks passed!

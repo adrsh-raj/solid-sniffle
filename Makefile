@@ -13,7 +13,7 @@ $(VENV)/.ready: workstation/requirements.txt
 	touch $@
 
 workstation/frontend/dist/index.html: $(wildcard workstation/frontend/src/*) $(wildcard workstation/frontend/*.json) workstation/frontend/index.html
-	cd workstation/frontend && npm ci --no-audit --no-fund && npm run build
+	cd workstation/frontend && npm ci --include=dev --bin-links=true --no-audit --no-fund && npm run build
 
 workstation-test: $(VENV)/.ready
 	$(VENV)/bin/python -m unittest discover -s workstation/tests -v

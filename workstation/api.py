@@ -47,6 +47,13 @@ from .engine.costs import (
 )
 from .engine.metrics import compute_metrics
 from .engine.replay import run
+from .portfolio import (
+    OptimizerName,
+    PortfolioConstraints,
+    build_factor_risk_model,
+    decompose_portfolio_risk,
+    optimize_portfolio,
+)
 from .research_lab.combine import CombineMethod, combine_signals_walk_forward
 from .research_lab.diagnostics import compute_signal_diagnostics, orthogonalise_signal
 from .research_lab.runner import extract_strategy_signal_frame
@@ -54,6 +61,13 @@ from .research_lab.signals import (
     ForwardReturnBasis,
     PreprocessStep,
     apply_signal_pipeline,
+)
+from .risk import (
+    RiskEngine,
+    RiskLimits,
+    ablate_risk_layers,
+    compute_tail_risk,
+    evaluate_stress_scenarios,
 )
 from .schemas import (
     FeeScheduleEntry,
@@ -1020,6 +1034,221 @@ def research_combine(req: SignalCombineRequest):
         "weight_history": res["weight_history"][-25:],
         "oos_diagnostics": res["oos_diagnostics"],
     }
+
+
+class PortfolioOptimizeRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    method: OptimizerName = "shrinkage_mvo"
+    strategy: str = "S19"
+    params: dict[str, Any] = Field(default_factory=dict)
+    signals: dict[str, float] | None = None
+    expected_returns: dict[str, float] | None = None
+    matured_ic: float | None = 0.06
+    constraints: PortfolioConstraints = Field(default_factory=PortfolioConstraints)
+    prev_weights: dict[str, float] = Field(default_factory=dict)
+    lot_sizes: dict[str, int] = Field(default_factory=dict)
+    asset_cost_bps: dict[str, float] = Field(default_factory=dict)
+
+
+class FactorModelRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    weights: dict[str, float] = Field(default_factory=dict)
+    benchmark_weights: dict[str, float] | None = None
+    lookback_days: int = Field(60, ge=25, le=252)
+
+
+class RiskEvaluateRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    proposed_weights: dict[str, float]
+    capital: PositiveFloat = 100000.0
+    drawdown: NonNegativeFloat = 0.0
+    daily_return: FiniteFloat = 0.0
+    weekly_return: FiniteFloat = 0.0
+    monthly_return: FiniteFloat = 0.0
+    short_leg_policy: ShortLegPolicy = "LONG_ONLY"
+    limits: RiskLimits = Field(default_factory=RiskLimits)
+    borrow_verified: dict[str, bool] = Field(default_factory=dict)
+
+
+@app.post("/api/portfolio/optimize")
+def portfolio_optimize_endpoint(req: PortfolioOptimizeRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    bars["timestamp"] = pd.to_datetime(bars["timestamp"])
+    piv_c = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
+    piv_v = bars.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
+    syms = sorted(piv_c.columns.tolist())
+    rets = piv_c.pct_change().dropna(how="all").fillna(0.0).to_numpy(dtype=float)
+
+    sig_map = req.signals
+    if sig_map is None:
+        sf = extract_strategy_signal_frame(
+            bars, req.strategy, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+        )
+        latest_ts = sf["timestamp"].max()
+        last_sf = sf[sf["timestamp"] == latest_ts]
+        sig_map = {
+            str(r["symbol"]): float(r["normalised_score"])
+            for _, r in last_sf.iterrows()
+            if pd.notna(r["normalised_score"])
+        }
+
+    prices = {s: float(piv_c[s].dropna().iloc[-1]) for s in syms if not piv_c[s].dropna().empty}
+    adv_inr = {
+        s: float((piv_c[s] * piv_v[s]).tail(20).mean())
+        for s in syms
+        if not piv_v[s].dropna().empty
+    }
+    mkt_r = np.mean(rets, axis=1)
+    var_m = float(np.var(mkt_r, ddof=1)) if len(mkt_r) > 2 else 1.0
+    betas = {
+        s: float(np.cov(rets[:, i], mkt_r, ddof=1)[0, 1] / var_m) if var_m > 1e-12 else 1.0
+        for i, s in enumerate(syms)
+    }
+
+    opt_res = optimize_portfolio(
+        rets,
+        syms,
+        method=req.method,
+        expected_returns=req.expected_returns,
+        signals=sig_map,
+        matured_ic=req.matured_ic,
+        constraints=req.constraints,
+        sector_map=sector_map,
+        adv_inr=adv_inr,
+        prices=prices,
+        lot_sizes=req.lot_sizes,
+        prev_weights=req.prev_weights,
+        betas=betas,
+        asset_cost_bps=req.asset_cost_bps,
+    )
+    rm = build_factor_risk_model(bars, sector_map=sector_map, lookback_days=min(60, len(piv_c)))
+    decomp = decompose_portfolio_risk(opt_res["executable_weights"], rm)
+    return _sanitize_json_numbers({
+        "dataset": req.dataset,
+        "synthetic": meta["synthetic"],
+        **opt_res,
+        "risk_decomposition": decomp,
+        "disabled_factors": rm["disabled_factors"],
+    })
+
+
+@app.post("/api/risk/factor-model")
+def factor_model_endpoint(req: FactorModelRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    rm = build_factor_risk_model(bars, sector_map=sector_map, lookback_days=req.lookback_days)
+    syms = rm["symbols"]
+    w = req.weights or {s: 1.0 / len(syms) for s in syms}
+    decomp = decompose_portfolio_risk(w, rm, benchmark_weights=req.benchmark_weights)
+    return _sanitize_json_numbers({
+        "dataset": req.dataset,
+        "synthetic": meta["synthetic"],
+        "symbols": syms,
+        "factor_names": rm["factor_names"],
+        "disabled_factors": rm["disabled_factors"],
+        "psd_verified": rm["psd_verified"],
+        "min_eigenvalue": rm["min_eigenvalue"],
+        "decomposition": decomp,
+    })
+
+
+@app.post("/api/risk/evaluate")
+def risk_evaluate_endpoint(req: RiskEvaluateRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    bars["timestamp"] = pd.to_datetime(bars["timestamp"])
+    piv_c = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
+    piv_v = bars.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
+    syms = sorted(piv_c.columns.tolist())
+    rets_df = piv_c.pct_change().dropna(how="all").fillna(0.0)
+    adv_inr = {s: float((piv_c[s] * piv_v[s]).tail(20).mean()) for s in syms if not piv_v[s].dropna().empty}
+    mkt_r = rets_df.mean(axis=1).to_numpy(dtype=float)
+    var_m = float(np.var(mkt_r, ddof=1)) if len(mkt_r) > 2 else 1.0
+    betas = {
+        s: float(np.cov(rets_df[s].to_numpy(dtype=float), mkt_r, ddof=1)[0, 1] / var_m) if var_m > 1e-12 else 1.0
+        for s in syms
+    }
+    cov_mat = rets_df[syms].cov().to_numpy(dtype=float)
+
+    rm = build_factor_risk_model(bars, sector_map=sector_map, lookback_days=min(60, len(piv_c)))
+    B = np.asarray(rm["B"], dtype=float)
+    f_exp = {
+        rm_sym: {fn: float(B[idx, k]) for k, fn in enumerate(rm["factor_names"])}
+        for idx, rm_sym in enumerate(rm["symbols"])
+    }
+
+    eng = RiskEngine(req.limits)
+    gate_res = eng.evaluate_targets(
+        req.proposed_weights,
+        timestamp=str(piv_c.index[-1]),
+        capital=req.capital,
+        drawdown=req.drawdown,
+        daily_return=req.daily_return,
+        weekly_return=req.weekly_return,
+        monthly_return=req.monthly_return,
+        sector_map=sector_map,
+        adv_inr=adv_inr,
+        betas=betas,
+        factor_exposures=f_exp,
+        cov_matrix=cov_mat,
+        symbols_order=syms,
+        short_leg_policy=req.short_leg_policy,
+        borrow_verified=req.borrow_verified,
+    )
+    app_w = gate_res["approved_weights"]
+    port_rets = (rets_df[syms] * np.array([app_w.get(s, 0.0) for s in syms])).sum(axis=1).to_numpy(dtype=float)
+    tail = compute_tail_risk(port_rets)
+    stress = evaluate_stress_scenarios(
+        weights=app_w,
+        capital=req.capital,
+        sector_map=sector_map,
+        betas=betas,
+        adv_inr=adv_inr,
+        cov_matrix=cov_mat,
+        symbols=syms,
+        bars=bars,
+    )
+    return _sanitize_json_numbers({
+        "dataset": req.dataset,
+        "synthetic": meta["synthetic"],
+        "gate": gate_res,
+        "tail_risk": tail,
+        "stress_scenarios": stress,
+    })
+
+
+@app.post("/api/risk/layer-ablation")
+def risk_layer_ablation_endpoint(req: RiskEvaluateRequest):
+    _, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    bars["timestamp"] = pd.to_datetime(bars["timestamp"])
+    piv_c = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
+    piv_v = bars.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
+    syms = sorted(piv_c.columns.tolist())
+    rets_df = piv_c.pct_change().dropna(how="all").fillna(0.0)
+    adv_inr = {s: float((piv_c[s] * piv_v[s]).tail(20).mean()) for s in syms if not piv_v[s].dropna().empty}
+    mkt_r = rets_df.mean(axis=1).to_numpy(dtype=float)
+    var_m = float(np.var(mkt_r, ddof=1)) if len(mkt_r) > 2 else 1.0
+    betas = {
+        s: float(np.cov(rets_df[s].to_numpy(dtype=float), mkt_r, ddof=1)[0, 1] / var_m) if var_m > 1e-12 else 1.0
+        for s in syms
+    }
+    cov_mat = rets_df[syms].cov().to_numpy(dtype=float)
+    ablation = ablate_risk_layers(
+        req.proposed_weights,
+        limits=req.limits,
+        timestamp=str(piv_c.index[-1]),
+        capital=req.capital,
+        drawdown=req.drawdown,
+        daily_return=req.daily_return,
+        weekly_return=req.weekly_return,
+        monthly_return=req.monthly_return,
+        sector_map=sector_map,
+        adv_inr=adv_inr,
+        betas=betas,
+        cov_matrix=cov_mat,
+        symbols_order=syms,
+        short_leg_policy=req.short_leg_policy,
+        borrow_verified=req.borrow_verified,
+    )
+    return _sanitize_json_numbers({"dataset": req.dataset, "ablation": ablation})
 
 
 @app.get("/api/runs/{key}")

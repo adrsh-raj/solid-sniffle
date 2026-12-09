@@ -5,7 +5,7 @@ import json
 import sqlite3
 import tempfile
 import time
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from pathlib import Path
 from threading import Lock
 from urllib.error import HTTPError
@@ -14,14 +14,25 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel, Field
 
 from src.quantdesk.data.credentials import access_token
 from src.quantdesk.data.universe import parse
 from src.quantdesk.data.upstox import NoDailyCandles, inspect
 from src.quantdesk.market_replay import read_source
+
 from . import data
+from .data_layer.upstox_institutional import (
+    calibrate_upstox_charges,
+    probe_upstox_expired_fno,
+    quote_upstox_charges,
+    sync_upstox_corporate_actions,
+    sync_upstox_fundamentals,
+    sync_upstox_holidays,
+    sync_upstox_intraday,
+    sync_upstox_vix,
+)
 
 router = APIRouter(prefix="/api/upstox")
 BASKETS = {
@@ -59,12 +70,12 @@ def public_source(label, urls, decode):
             if len(raw) > 32_000_000:
                 raise ValueError("Catalog exceeds size limit")
             items = decode(raw)
-            result = dict(
-                items=items,
-                source=url,
-                observed=datetime.now(timezone.utc).isoformat(),
-                sha256=data.digest(raw),
-            )
+            result = {
+                "items": items,
+                "source": url,
+                "observed": datetime.now(UTC).isoformat(),
+                "sha256": data.digest(raw),
+            }
             with tempfile.NamedTemporaryFile(dir=folder, mode="w", delete=False) as out:
                 json.dump(result, out)
             Path(out.name).replace(path)
@@ -85,7 +96,7 @@ def catalog(group):
 
         def members(raw):
             return [
-                dict(key="NSE_EQ|" + isin, label=symbol, industry=industry)
+                {"key": "NSE_EQ|" + isin, "label": symbol, "industry": industry}
                 for _, industry, symbol, _, isin in parse(raw, count)
             ]
 
@@ -97,13 +108,13 @@ def catalog(group):
         rows = json.loads(gzip.decompress(raw))
         return sorted(
             [
-                dict(
-                    key=r["instrument_key"],
-                    label=r["trading_symbol"],
-                    industry="",
-                    expiry=r.get("expiry"),
-                    lot_size=r.get("lot_size"),
-                )
+                {
+                    "key": r["instrument_key"],
+                    "label": r["trading_symbol"],
+                    "industry": "",
+                    "expiry": r.get("expiry"),
+                    "lot_size": r.get("lot_size"),
+                }
                 for r in rows
                 if (
                     r["segment"] == "NSE_INDEX"
@@ -201,7 +212,7 @@ def collect(req):
                     f"Upstox connection failed for {item['label']}: {exc}"
                 ) from exc
             receipts.append(
-                dict(key=key, label=item["label"], sha256=receipt["sha256"])
+                {"key": key, "label": item["label"], "sha256": receipt["sha256"]}
             )
             for bar in json.loads(raw)["data"]["candles"]:
                 symbol = (
@@ -222,22 +233,22 @@ def collect(req):
         frame.drop(columns="oi", inplace=True)
     name = f"Upstox · {req.group} · {req.key or req.industry or 'all members'} · {req.start}–{req.end}"
     meta = data.snapshot(frame, {k: k for k in frame}, name, "unknown")
-    manifest = dict(
-        selection=req.model_dump(mode="json"),
-        catalog={k: v for k, v in source.items() if k != "items"},
-        requested=len(items),
-        received=len(receipts),
-        missing=missing,
-        receipts=receipts,
-        dataset=meta["id"],
-    )
+    manifest = {
+        "selection": req.model_dump(mode="json"),
+        "catalog": {k: v for k, v in source.items() if k != "items"},
+        "requested": len(items),
+        "received": len(receipts),
+        "missing": missing,
+        "receipts": receipts,
+        "dataset": meta["id"],
+    }
     folder = data.ROOT / "upstox-manifests"
     folder.mkdir(exist_ok=True)
     raw = json.dumps(manifest, sort_keys=True).encode()
     (folder / (data.digest(raw) + ".json")).write_bytes(raw)
-    return dict(
-        dataset=meta, received=len(receipts), requested=len(items), missing=missing
-    )
+    return {
+        "dataset": meta, "received": len(receipts), "requested": len(items), "missing": missing
+    }
 
 
 @router.post("/fetch")
@@ -248,3 +259,91 @@ def fetch(req: Selection):
         return collect(req)
     finally:
         fetching.release()
+
+
+class VixSyncRequest(BaseModel):
+    start: date
+    end: date
+
+
+class IsinSyncRequest(BaseModel):
+    isin: str
+    symbol: str | None = None
+
+
+class IntradaySyncRequest(BaseModel):
+    instrument_key: str
+    symbol: str
+    interval_minutes: int = Field(5, ge=1, le=300)
+    start: date
+    end: date
+
+
+class ChargeCalibrateRequest(BaseModel):
+    equity_token: str = "NSE_EQ|INE009A01021"
+    futures_token: str | None = None
+    futures_lot: int = Field(1, ge=1)
+
+
+@router.post("/holidays/sync")
+def holidays_sync(target_date: str | None = Query(None)):
+    return sync_upstox_holidays(target_date=target_date, root=data.ROOT)
+
+
+@router.get("/charges/quote")
+def charges_quote(
+    instrument_token: str = Query(...),
+    quantity: int = Query(..., gt=0),
+    product: str = Query("D"),
+    transaction_type: str = Query("BUY"),
+    price: float = Query(..., gt=0),
+):
+    return quote_upstox_charges(
+        instrument_token=instrument_token,
+        quantity=quantity,
+        product=product,
+        transaction_type=transaction_type,
+        price=price,
+    )
+
+
+@router.post("/charges/sync")
+def charges_sync(req: ChargeCalibrateRequest):
+    return calibrate_upstox_charges(
+        equity_token=req.equity_token,
+        futures_token=req.futures_token,
+        futures_lot=req.futures_lot,
+        root=data.ROOT,
+    )
+
+
+@router.post("/vix/sync")
+def vix_sync(req: VixSyncRequest):
+    return sync_upstox_vix(start=req.start, end=req.end, root=data.ROOT)
+
+
+@router.post("/corporate-actions/sync")
+def corporate_actions_sync(req: IsinSyncRequest):
+    return sync_upstox_corporate_actions(isin=req.isin, symbol=req.symbol, root=data.ROOT)
+
+
+@router.post("/fundamentals/sync")
+def fundamentals_sync(req: IsinSyncRequest):
+    return sync_upstox_fundamentals(isin=req.isin, root=data.ROOT)
+
+
+@router.post("/intraday/sync")
+def intraday_sync(req: IntradaySyncRequest):
+    return sync_upstox_intraday(
+        instrument_key=req.instrument_key,
+        symbol=req.symbol,
+        interval_minutes=req.interval_minutes,
+        start=req.start,
+        end=req.end,
+        root=data.ROOT,
+    )
+
+
+@router.get("/expired-fno/status")
+def expired_fno_status(instrument_key: str = Query("NSE_INDEX|Nifty 50")):
+    return probe_upstox_expired_fno(instrument_key=instrument_key)

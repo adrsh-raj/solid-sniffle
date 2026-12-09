@@ -1,0 +1,328 @@
+{
+  "charges": {
+    "calibrated_at": "2026-12-09T13:54:25.935625+00:00",
+    "equity_token": "NSE_EQ|INE009A01021",
+    "futures_source": "fallback_known_token (URLError)",
+    "futures_token": "NSE_FO|59150",
+    "schedules": {
+      "upstox_delivery": {
+        "basis": "upstox_charges_api (live DP4A calibrated 2026-12-09)",
+        "borrow_daily_bps": 0.0,
+        "brokerage_bps": 250.0,
+        "brokerage_flat_inr": 0.0,
+        "brokerage_max_inr": 20.0,
+        "dp_sell_inr": 23.6,
+        "effective_from": "2026-12-09",
+        "exchange_txn_bps": 0.3073,
+        "gst_rate": 0.18,
+        "sebi_bps": 0.01,
+        "segment": "delivery",
+        "stamp_buy_bps": 1.5,
+        "stt_buy_bps": 10.0,
+        "stt_sell_bps": 10.0,
+        "version": "upstox-delivery-2026-12-09"
+      },
+      "upstox_futures": {
+        "basis": "upstox_charges_api (live calibrated 2026-12-09)",
+        "borrow_daily_bps": 0.0,
+        "brokerage_bps": 0.0,
+        "brokerage_flat_inr": 20.0,
+        "brokerage_max_inr": 20.0,
+        "dp_sell_inr": 0.0,
+        "effective_from": "2026-12-09",
+        "exchange_txn_bps": 0.183,
+        "gst_rate": 0.18,
+        "sebi_bps": 0.01,
+        "segment": "futures",
+        "stamp_buy_bps": 0.2,
+        "stt_buy_bps": 0.0,
+        "stt_sell_bps": 5.0,
+        "version": "upstox-futures-2026-12-09"
+      },
+      "upstox_intraday": {
+        "basis": "upstox_charges_api (live calibrated 2026-12-09)",
+        "borrow_daily_bps": 0.0,
+        "brokerage_bps": 6.0,
+        "brokerage_flat_inr": 0.0,
+        "brokerage_max_inr": 20.0,
+        "dp_sell_inr": 0.0,
+        "effective_from": "2026-12-09",
+        "exchange_txn_bps": 0.3073,
+        "gst_rate": 0.18,
+        "sebi_bps": 0.01,
+        "segment": "intraday",
+        "stamp_buy_bps": 0.3,
+        "stt_buy_bps": 0.0,
+        "stt_sell_bps": 2.5,
+        "version": "upstox-intraday-2026-12-09"
+      }
+    }
+  },
+  "corporate_actions": {
+    "actions": [
+      {
+        "action_type": "dividend",
+        "available_at": "2026-10-23T09:00:00+05:30",
+        "cash_per_old": 26.0,
+        "ex_date": "2026-11-03",
+        "instrument_id": "NSE_EQ|INE009A01021",
+        "shares_per_old": 1.0,
+        "source": "upstox_fundamentals_corporate_actions",
+        "supported": true,
+        "symbol": "INFY",
+        "unsupported_reason": null
+      },
+      {
+        "action_type": "dividend",
+        "available_at": "2026-04-24T09:00:00+05:30",
+        "cash_per_old": 25.0,
+        "ex_date": "2026-06-10",
+        "instrument_id": "NSE_EQ|INE009A01021",
+        "shares_per_old": 1.0,
+        "source": "upstox_fundamentals_corporate_actions",
+        "supported": true,
+        "symbol": "INFY",
+        "unsupported_reason": null
+      }
+    ],
+    "count": 2,
+    "isin": "INE009A01021"
+  },
+  "expired_fno_probe": {
+    "error_codes": [
+      "UDAPI1149"
+    ],
+    "http_status": 401,
+    "instrument_key": "NSE_INDEX|Nifty 50",
+    "message": "NEEDS DATA: expired_fno_chain requires Upstox Plus subscription (UDAPI1149)",
+    "status": "NEEDS DATA"
+  },
+  "fundamentals": {
+    "ingested_at": "2026-12-09T13:54:26.962299+00:00",
+    "isin": "INE009A01021",
+    "pit_filing_timestamp_verified": false,
+    "pit_warning": "Upstox fundamentals provide period labels (e.g. 'Sep 2026') without exact statutory filing timestamps; historical backtests must not assume point-in-time availability.",
+    "section_keys": [
+      "balance_sheet",
+      "cash_flow",
+      "income_statement",
+      "key_ratios",
+      "profile",
+      "share_holdings"
+    ],
+    "source": "upstox_fundamentals_v2"
+  },
+  "holidays": {
+    "event_count": 22,
+    "ingested_at": "2026-12-09T13:54:01.414634+00:00",
+    "sample_events": [
+      {
+        "closed_exchanges": [
+          "NSE",
+          "NFO",
+          "CDS",
+          "BSE",
+          "BFO",
+          "BCD"
+        ],
+        "date": "2026-01-15",
+        "description": "Municipal Corporation Election",
+        "holiday_type": "TRADING_HOLIDAY",
+        "open_exchanges": [
+          {
+            "end_time": 1768501500000,
+            "exchange": "MCX",
+            "start_time": 1768476600000
+          },
+          {
+            "end_time": 1768501500000,
+            "exchange": "NSCOM",
+            "start_time": 1768476600000
+          }
+        ]
+      },
+      {
+        "closed_exchanges": [
+          "NSE",
+          "NFO",
+          "CDS",
+          "BSE",
+          "BFO",
+          "BCD",
+          "MCX",
+          "NSCOM"
+        ],
+        "date": "2026-01-26",
+        "description": "Republic Day",
+        "holiday_type": "TRADING_HOLIDAY",
+        "open_exchanges": []
+      },
+      {
+        "closed_exchanges": [
+          "CDS",
+          "BCD"
+        ],
+        "date": "2026-02-01",
+        "description": "Budget Day Session",
+        "holiday_type": "SPECIAL_TIMING",
+        "open_exchanges": [
+          {
+            "end_time": 1769940000000,
+            "exchange": "NSE",
+            "start_time": 1769917500000
+          },
+          {
+            "end_time": 1769940000000,
+            "exchange": "NFO",
+            "start_time": 1769917500000
+          },
+          {
+            "end_time": 1769940000000,
+            "exchange": "BSE",
+            "start_time": 1769917500000
+          },
+          {
+            "end_time": 1769940000000,
+            "exchange": "BFO",
+            "start_time": 1769917500000
+          },
+          {
+            "end_time": 1769945400000,
+            "exchange": "MCX",
+            "start_time": 1769916600000
+          },
+          {
+            "end_time": 1769945400000,
+            "exchange": "NSCOM",
+            "start_time": 1769916600000
+          }
+        ]
+      }
+    ],
+    "source": "https://api.upstox.com/v2/market/holidays",
+    "timings_date": "2026-12-09",
+    "timings_exchanges": [
+      "NSCOM",
+      "NFO",
+      "BSE",
+      "BFO",
+      "NSE",
+      "NSE_EG",
+      "CDS",
+      "BCD",
+      "MCX"
+    ]
+  },
+  "india_vix": {
+    "dataset": {
+      "adjustment": "raw",
+      "calendar_hash": null,
+      "calendar_id": null,
+      "code_version": "3e2d5f8d98d799e3bf71e15fdf60a350991366f92e3d1f96506617ee04dba9a5",
+      "created_at": "2026-12-09T13:54:26.638382+00:00",
+      "currency": "INR",
+      "first": "2025-01-01 00:00:00+05:30",
+      "frequency": "1d",
+      "has_actions": false,
+      "has_delivery_pct": false,
+      "has_oi": false,
+      "has_unsupported_actions": false,
+      "id": "37a144f09a4020db32430255e590d4b9ebc49f44f3b9b32e027898f9327f2f55",
+      "instrument_ids": [
+        "INDIA_VIX"
+      ],
+      "kind": "historical",
+      "last": "2026-12-08 00:00:00+05:30",
+      "name": "Upstox \u00b7 India VIX \u00b7 2025-01-01\u20132026-12-08",
+      "parquet_path": "private-data/workstation/snapshots/provider=upstox/segment=NSE_INDEX/date=2025-01-01/37a144f09a4020db32430255e590d4b9ebc49f44f3b9b32e027898f9327f2f55.parquet",
+      "price_basis": "raw",
+      "provider": "upstox",
+      "quality": {
+        "calendar": "Weekday screen only; holidays and special sessions unverified",
+        "calendar_hash": null,
+        "calendar_id": null,
+        "calendar_warning": "No sourced holiday calendar covers 2025-01-01..2026-12-08; built-in NSE schedule covers 2026-01-01..2026-12-31 only.",
+        "conflicting_duplicates": 0,
+        "duplicates": 0,
+        "identical_duplicates_removed": 0,
+        "missing_symbol_sessions": 0,
+        "missing_weekdays": 28,
+        "moves_over_20pct": 7,
+        "off_calendar_symbol_sessions": 0,
+        "stale_price_bars": 0,
+        "timezone": "Asia/Kolkata",
+        "unexplained_outliers": 3,
+        "unsupported_actions": 0,
+        "weekend_rows": 3,
+        "zero_volume": 480
+      },
+      "raw_sha256": "ddd4a0b8c6276e72db0b8c11d3bc0e2749e39d928aa746340e048320cd5c1f82",
+      "rows": 480,
+      "segment": "NSE_INDEX",
+      "symbols": [
+        "INDIA_VIX"
+      ],
+      "synthetic": false,
+      "timezone": "Asia/Kolkata",
+      "unsupported_action_reasons": []
+    },
+    "rows": 480
+  },
+  "intraday": {
+    "dataset": {
+      "adjustment": "raw",
+      "calendar_hash": null,
+      "calendar_id": "NSE_EQUITY_2026_V1",
+      "code_version": "3e2d5f8d98d799e3bf71e15fdf60a350991366f92e3d1f96506617ee04dba9a5",
+      "created_at": "2026-12-09T13:54:29.760123+00:00",
+      "currency": "INR",
+      "first": "2026-12-01 09:15:00+05:30",
+      "frequency": "5m",
+      "has_actions": false,
+      "has_delivery_pct": false,
+      "has_oi": true,
+      "has_unsupported_actions": false,
+      "id": "0ed62b3fafc561cbbacebde6610751068e022c83d782daed0f7ffdb2e75d9ec8",
+      "instrument_ids": [
+        "NSE_EQ|INE009A01021"
+      ],
+      "kind": "historical",
+      "last": "2026-12-08 15:35:00+05:30",
+      "name": "Upstox \u00b7 INFY \u00b7 5m \u00b7 2026-12-01\u20132026-12-08",
+      "parquet_path": "private-data/workstation/snapshots/provider=upstox/segment=NSE_EQ/date=2026-12-01/0ed62b3fafc561cbbacebde6610751068e022c83d782daed0f7ffdb2e75d9ec8.parquet",
+      "price_basis": "raw",
+      "provider": "upstox",
+      "quality": {
+        "calendar": "NSE_EQUITY_2026_V1 (auto-matched 2026)",
+        "calendar_hash": null,
+        "calendar_id": "NSE_EQUITY_2026_V1",
+        "calendar_warning": null,
+        "conflicting_duplicates": 0,
+        "duplicates": 0,
+        "identical_duplicates_removed": 0,
+        "missing_symbol_sessions": 0,
+        "missing_weekdays": 0,
+        "moves_over_20pct": 0,
+        "off_calendar_symbol_sessions": 0,
+        "stale_price_bars": 11,
+        "timezone": "Asia/Kolkata",
+        "unexplained_outliers": 6,
+        "unsupported_actions": 0,
+        "weekend_rows": 0,
+        "zero_volume": 11
+      },
+      "raw_sha256": "3bc67d3541046314f088bb4211313b78c58bfa1a29676a452879c45cbbd0028d",
+      "rows": 454,
+      "segment": "NSE_EQ",
+      "symbols": [
+        "INFY"
+      ],
+      "synthetic": false,
+      "timezone": "Asia/Kolkata",
+      "unsupported_action_reasons": []
+    },
+    "rows": 454
+  },
+  "root": "private-data/workstation",
+  "synced_at": "2026-12-09T13:54:00.709528+00:00"
+}

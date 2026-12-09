@@ -31,7 +31,7 @@ from .data_layer.store import connect, current_code_version
 from .data_layer.synthetic import SyntheticMode, generate_synthetic_dataset
 from .engine.basket import aggregate
 from .engine.capacity import analyze_capacity
-from .engine.costs import INDIA_SCHEDULES, CostScheduleName, SlippageModelName
+from .engine.costs import CostScheduleName, SlippageModelName, get_effective_schedules
 from .engine.replay import run
 from .schemas import (
     FiniteFloat,
@@ -300,6 +300,20 @@ def ingest(
 
 @app.get("/api/calendars")
 def calendars():
+    live_sync = None
+    with connect(data.ROOT) as db:
+        row = db.execute(
+            "SELECT payload_json FROM reference_configs WHERE key='upstox_holidays_live'"
+        ).fetchone()
+        if row and row[0]:
+            parsed = json.loads(row[0])
+            live_sync = {
+                "ingested_at": parsed.get("ingested_at"),
+                "sha256": parsed.get("sha256"),
+                "event_count": parsed.get("event_count"),
+                "timings_date": parsed.get("timings_date"),
+                "source": parsed.get("source"),
+            }
     return {
         "calendars": [
             {
@@ -314,7 +328,8 @@ def calendars():
                 "version_hash": cal["version_hash"],
             }
             for cid, cal in BUILTIN_CALENDARS.items()
-        ]
+        ],
+        "upstox_live_sync": live_sync,
     }
 
 
@@ -368,10 +383,11 @@ def capabilities(dataset_id: str | None = Query(None)):
 
 @app.get("/api/cost-models")
 def cost_models():
+    schedules = get_effective_schedules(data.ROOT)
     return {
         "schedules": [
             {"id": name, **schedule}
-            for name, schedule in INDIA_SCHEDULES.items()
+            for name, schedule in schedules.items()
         ]
     }
 
@@ -447,10 +463,11 @@ def _run_kwargs(req: RunRequest) -> dict[str, Any]:
 
 
 def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -> dict[str, Any]:
+    schedules = get_effective_schedules(data.ROOT)
     config = {
         **req.model_dump(),
         "engine": VERSION,
-        "costs": INDIA_SCHEDULES[req.cost_model]["version"],
+        "costs": schedules[req.cost_model]["version"],
         "execution": "next_open",
     }
     key = data.digest(json.dumps(config, sort_keys=True).encode())

@@ -1,11 +1,26 @@
 """Versioned India statutory/brokerage cost models and market-impact slippage models."""
 from __future__ import annotations
 
+import contextlib
+import json
 import math
 from decimal import ROUND_HALF_UP, Decimal
+from pathlib import Path
 from typing import Any, Literal
 
-CostScheduleName = Literal["zero", "india_delivery", "india_intraday", "india_futures"]
+import duckdb
+
+from ..data_layer.store import connect
+
+CostScheduleName = Literal[
+    "zero",
+    "india_delivery",
+    "india_intraday",
+    "india_futures",
+    "upstox_delivery",
+    "upstox_intraday",
+    "upstox_futures",
+]
 SlippageModelName = Literal["none", "fixed_bps", "half_spread", "volatility_scaled", "sqrt_impact"]
 
 _TWO_DP = Decimal("0.01")
@@ -15,8 +30,9 @@ def _q(val: Decimal) -> Decimal:
     return val.quantize(_TWO_DP, rounding=ROUND_HALF_UP)
 
 
-# Explicit illustrative Indian schedules (effective-dated). Users must verify against
-# current broker contract notes and exchange circulars before relying on absolute bps.
+# Illustrative baseline schedules plus Upstox API-calibrated schedules (queried via
+# GET /v2/charges/brokerage on 2026-12-09). Live calibration overrides may also be
+# stored in DuckDB reference_configs under key 'upstox_charges_calibrated'.
 INDIA_SCHEDULES: dict[str, dict[str, Any]] = {
     "zero": {
         "version": "zero-v1",
@@ -43,13 +59,13 @@ INDIA_SCHEDULES: dict[str, dict[str, Any]] = {
         "brokerage_bps": 0.0,
         "brokerage_flat_inr": 0.0,
         "brokerage_max_inr": 20.0,
-        "stt_buy_bps": 10.0,     # 0.10% on delivery buy
-        "stt_sell_bps": 10.0,    # 0.10% on delivery sell
-        "exchange_txn_bps": 0.297,  # NSE CM ~0.00297%
-        "sebi_bps": 0.01,        # Rs 10/crore = 0.01 bps
-        "stamp_buy_bps": 1.5,    # 0.015% buy-side only
-        "gst_rate": 0.18,        # 18% on brokerage + exchange + SEBI
-        "dp_sell_inr": 15.93,    # Illustrative CDSL/NSDL DP charge incl GST on sell
+        "stt_buy_bps": 10.0,
+        "stt_sell_bps": 10.0,
+        "exchange_txn_bps": 0.297,
+        "sebi_bps": 0.01,
+        "stamp_buy_bps": 1.5,
+        "gst_rate": 0.18,
+        "dp_sell_inr": 15.93,
         "borrow_daily_bps": 0.0,
     },
     "india_intraday": {
@@ -57,14 +73,14 @@ INDIA_SCHEDULES: dict[str, dict[str, Any]] = {
         "effective_from": "2024-10-01",
         "basis": "illustrative",
         "segment": "intraday",
-        "brokerage_bps": 3.0,    # min(0.03%, Rs 20)
+        "brokerage_bps": 3.0,
         "brokerage_flat_inr": 0.0,
         "brokerage_max_inr": 20.0,
-        "stt_buy_bps": 0.0,      # Intraday STT is sell-side only
-        "stt_sell_bps": 2.5,     # 0.025% on intraday sell
+        "stt_buy_bps": 0.0,
+        "stt_sell_bps": 2.5,
         "exchange_txn_bps": 0.297,
         "sebi_bps": 0.01,
-        "stamp_buy_bps": 0.3,    # 0.003% buy-side only
+        "stamp_buy_bps": 0.3,
         "gst_rate": 0.18,
         "dp_sell_inr": 0.0,
         "borrow_daily_bps": 0.0,
@@ -77,16 +93,83 @@ INDIA_SCHEDULES: dict[str, dict[str, Any]] = {
         "brokerage_bps": 0.0,
         "brokerage_flat_inr": 20.0,
         "brokerage_max_inr": 20.0,
-        "stt_buy_bps": 0.0,      # Futures STT is sell-side only
-        "stt_sell_bps": 2.0,     # 0.02% illustrative futures sell STT
+        "stt_buy_bps": 0.0,
+        "stt_sell_bps": 2.0,
         "exchange_txn_bps": 0.173,
         "sebi_bps": 0.01,
-        "stamp_buy_bps": 0.2,    # 0.002% buy-side only
+        "stamp_buy_bps": 0.2,
+        "gst_rate": 0.18,
+        "dp_sell_inr": 0.0,
+        "borrow_daily_bps": 0.0,
+    },
+    "upstox_delivery": {
+        "version": "upstox-delivery-2026.1",
+        "effective_from": "2026-12-09",
+        "basis": "upstox_charges_api (DP4A / calibrated 2026-12-09)",
+        "segment": "delivery",
+        "brokerage_bps": 250.0,
+        "brokerage_flat_inr": 0.0,
+        "brokerage_max_inr": 20.0,
+        "stt_buy_bps": 10.0,
+        "stt_sell_bps": 10.0,
+        "exchange_txn_bps": 0.3073,
+        "sebi_bps": 0.01,
+        "stamp_buy_bps": 1.5,
+        "gst_rate": 0.18,
+        "dp_sell_inr": 23.60,
+        "borrow_daily_bps": 0.0,
+    },
+    "upstox_intraday": {
+        "version": "upstox-intraday-2026.1",
+        "effective_from": "2026-12-09",
+        "basis": "upstox_charges_api (calibrated 2026-12-09)",
+        "segment": "intraday",
+        "brokerage_bps": 6.0,
+        "brokerage_flat_inr": 0.0,
+        "brokerage_max_inr": 20.0,
+        "stt_buy_bps": 0.0,
+        "stt_sell_bps": 2.5,
+        "exchange_txn_bps": 0.3073,
+        "sebi_bps": 0.01,
+        "stamp_buy_bps": 0.3,
+        "gst_rate": 0.18,
+        "dp_sell_inr": 0.0,
+        "borrow_daily_bps": 0.0,
+    },
+    "upstox_futures": {
+        "version": "upstox-futures-2026.1",
+        "effective_from": "2026-12-09",
+        "basis": "upstox_charges_api (calibrated 2026-12-09)",
+        "segment": "futures",
+        "brokerage_bps": 0.0,
+        "brokerage_flat_inr": 20.0,
+        "brokerage_max_inr": 20.0,
+        "stt_buy_bps": 0.0,
+        "stt_sell_bps": 5.0,
+        "exchange_txn_bps": 0.183,
+        "sebi_bps": 0.01,
+        "stamp_buy_bps": 0.2,
         "gst_rate": 0.18,
         "dp_sell_inr": 0.0,
         "borrow_daily_bps": 0.0,
     },
 }
+
+
+def get_effective_schedules(root: Path | None = None) -> dict[str, dict[str, Any]]:
+    """Return built-in schedules merged with any live Upstox-calibrated schedules in DuckDB."""
+    merged = {k: dict(v) for k, v in INDIA_SCHEDULES.items()}
+    with contextlib.suppress(OSError, ValueError, duckdb.Error, json.JSONDecodeError):
+        with connect(root) as db:
+            row = db.execute(
+                "SELECT payload_json FROM reference_configs WHERE key='upstox_charges_calibrated'"
+            ).fetchone()
+        if row and row[0]:
+            payload = json.loads(row[0])
+            for name, sched in (payload.get("schedules") or {}).items():
+                if isinstance(sched, dict):
+                    merged[name] = sched
+    return merged
 
 
 class IndiaCostModel:
@@ -101,15 +184,17 @@ class IndiaCostModel:
         impact_bps: float = 0.0,
         cost_stress: float = 1.0,
         custom_schedule: dict[str, Any] | None = None,
+        root: Path | None = None,
     ) -> None:
-        if schedule_name not in INDIA_SCHEDULES and custom_schedule is None:
+        schedules = get_effective_schedules(root) if custom_schedule is None else INDIA_SCHEDULES
+        if schedule_name not in schedules and custom_schedule is None:
             raise ValueError(f"Unknown cost schedule: {schedule_name}")
         if cost_stress <= 0 or not math.isfinite(cost_stress):
             raise ValueError("cost_stress must be finite and > 0")
         if slippage_bps < 0 or impact_bps < 0:
             raise ValueError("slippage_bps and impact_bps must be nonnegative")
         self.schedule_name = schedule_name
-        self.schedule = dict(custom_schedule or INDIA_SCHEDULES[schedule_name])
+        self.schedule = dict(custom_schedule or schedules[schedule_name])
         self.version = str(self.schedule["version"])
         self.basis = str(self.schedule["basis"])
         self.slippage_model = slippage_model
@@ -138,7 +223,6 @@ class IndiaCostModel:
                 raise ValueError("Invalid bid/ask quote for half_spread slippage")
             return 0.5 * (ask - bid)
         if self.slippage_model == "volatility_scaled":
-            # Reference daily volatility 1.5% (0.015) scales base slippage_bps
             vol = max(volatility, 0.001) if math.isfinite(volatility) else 0.015
             return price * (self.slippage_bps / 10000.0) * (vol / 0.015)
         if self.slippage_model == "sqrt_impact":

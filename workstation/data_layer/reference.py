@@ -378,12 +378,23 @@ def compute_capability_matrix(
             avail = bool(custom_avail.get(key))
 
         if avail:
+            detail = custom_avail.get(key)
+            extra_msg = ""
+            if isinstance(detail, dict):
+                src = detail.get("source")
+                pit_flag = detail.get("pit_filing_timestamp_verified")
+                note = detail.get("note")
+                parts = [p for p in (f"source={src}" if src else None, note) if p]
+                if pit_flag is False:
+                    parts.append("pit_filing_timestamp_verified=False")
+                if parts:
+                    extra_msg = " (" + "; ".join(parts) + ")"
             matrix.append({
                 "dataset_key": key,
                 "status": "AVAILABLE",
                 "missing_fields": [],
                 "missing_dates": [],
-                "message": f"{key} loaded and ready.",
+                "message": f"{key} loaded and ready.{extra_msg}",
             })
         else:
             extra = ""

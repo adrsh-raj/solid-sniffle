@@ -11,8 +11,8 @@
 
 | Phase | Status | Notes / Evidence |
 |---|---|---|
-| P1 Foundation | VERIFIED | Schemas/protocols, DuckDB migrations, partitioned Parquet, raw receipts, quality/duplicate conflict checks, PIT joins & membership, Upstox-sourced NSE 2026 calendar, 19-sector taxonomy, linkage graph, scope resolution, deterministic synthetic generator, job queue & trial registry, Kite Retry-After hardening. Evidence: `docs/evidence/P01/tests.txt` |
-| P2 Engine | VERIFIED | Shared Decimal/paise accounting kernel (`workstation/engine/kernel.py`), India statutory/slippage cost models (`costs.py`), full event/vector parity + no-lookahead detector (`parity.py`), short-leg policy enforcement (`LONG_ONLY`, `INTRADAY`, `FUTURES`), capacity curves (`capacity.py`), comprehensive metrics/trade analytics (`metrics.py`), static live-order scan, API endpoints. Evidence: `docs/evidence/P02/tests.txt` (`11/11` core, `27/27` workstation unittest, `19/19` P1+P2 pytest, `ruff` clean, `tsc` clean) |
+| P1 Foundation | VERIFIED | Schemas/protocols, DuckDB migrations, partitioned Parquet, raw receipts, quality/duplicate conflict checks, PIT joins & membership, Upstox-sourced NSE 2026 calendar, 19-sector taxonomy, linkage graph, scope resolution, deterministic synthetic generator, job queue & trial registry, Kite Retry-After hardening, plus Upstox institutional adapters (`holidays`, `india_vix`, ISIN `corporate_actions`, `fundamentals` with `pit_filing_timestamp_verified=False`, `5m` intraday, `expired_fno_probe`). Evidence: `docs/evidence/P01/tests.txt`, `docs/evidence/P02/upstox_live_sync.txt`, `docs/evidence/P02/tests.txt` |
+| P2 Engine | VERIFIED | Shared Decimal/paise accounting kernel (`workstation/engine/kernel.py`), India illustrative + live Upstox DP4A/charges calibrated schedules (`upstox_delivery`, `upstox_intraday`, `upstox_futures` in `costs.py`), full event/vector parity + no-lookahead detector (`parity.py`), short-leg policy enforcement (`LONG_ONLY`, `INTRADAY`, `FUTURES`), capacity curves (`capacity.py`), comprehensive metrics/trade analytics (`metrics.py`), static live-order scan, API endpoints. Evidence: `docs/evidence/P02/tests.txt` (`11/11` core, `29/29` workstation unittest, `21/21` pytest, `ruff` clean, `tsc` clean) |
 | P3 Signal Lab | NOT DONE | Next phase to implement (`research_lab`: IC/ICIR/decay/quantiles/orthogonalisation/combination/fundamental law) |
 | P4 S1–S20 | NOT DONE | Implement after P3 in dependency order (`S09`, `S07`, `S08` first; `S06` after `S09`; `S20` last) |
 | P5 Portfolio and Risk | PARTIAL | Existing `src/quantdesk/riskgate.py` basic gates only; institutional P5 not started |
@@ -24,11 +24,11 @@
 
 ## Exact Commands to Verify P1–P2 & Resume at P3
 ```bash
-# Re-verify P1–P2 baseline in next session:
+# Re-verify P1–P2 + Upstox baseline in next session:
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 workstation/.venv/bin/python -m unittest discover -s workstation/tests -v
-workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py workstation/tests/test_p2_engine.py -v
-workstation/.venv/bin/ruff check workstation/schemas.py workstation/data.py workstation/history.py workstation/jobs.py workstation/api.py workstation/data_layer workstation/engine workstation/tests/test_p1_foundation.py workstation/tests/test_p2_engine.py
+workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py workstation/tests/test_p2_engine.py workstation/tests/test_upstox_institutional.py -v
+workstation/.venv/bin/ruff check workstation/schemas.py workstation/data.py workstation/history.py workstation/jobs.py workstation/api.py workstation/upstox_feed.py workstation/data_layer workstation/engine workstation/tests/test_p1_foundation.py workstation/tests/test_p2_engine.py workstation/tests/test_upstox_institutional.py
 (cd workstation/frontend && ./node_modules/.bin/tsc --noEmit)
 
 # Next session prompt scope edit (Section 0A):

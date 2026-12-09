@@ -32,10 +32,11 @@ Layer boundaries (Section 18.3):
   - `quality.py`: OHLC bounds, duplicate conflict detection (conflicting keys always fail; identical keys optionally deduplicate with report), stale-price & unexplained-outlier checks, unsupported corporate action blocking.
   - `pit.py`: Point-in-time `available_at <= decision_time` joins, future-request rejection, and historical `MembershipInterval` evaluation with survivorship bias warnings.
   - `reference.py`: Editable 19-sector Indian market taxonomy, economic linkage graph, multi-scope resolution across historical dates, and `AVAILABLE` / `NEEDS DATA` capability matrix.
+  - `upstox_institutional.py`: Read-only Upstox API v2/v3 adapters for live market holidays/timings, `/v2/charges/brokerage` fee calibration, India VIX historical candles, ISIN corporate actions & company fundamentals (explicit `pit_filing_timestamp_verified=False`), intraday minute bars, and expired-F&O entitlement probing (`UDAPI1149`).
   - `synthetic.py`: Deterministic planted-effect and null-random-walk generator tagged `SYNTHETIC`.
 - `workstation/jobs.py`: Bounded thread-pool job queue (`queued`/`running`/`succeeded`/`failed`/`cancelled`) with cooperative cancellation (never publishes cancelled results) and startup crash recovery, plus persistent `trial_registry`.
 - `workstation/engine/`:
-  - `costs.py`: Effective-dated India cost schedules (`zero`, `india_delivery`, `india_intraday`, `india_futures`, flagged `illustrative`) and slippage models (`none`, `fixed_bps`, `half_spread`, `volatility_scaled`, `sqrt_impact`).
+  - `costs.py`: Effective-dated India cost schedules (`zero`, illustrative `india_*`, and live Upstox-calibrated `upstox_delivery`, `upstox_intraday`, `upstox_futures`) plus slippage models (`none`, `fixed_bps`, `half_spread`, `volatility_scaled`, `sqrt_impact`).
   - `kernel.py`: Single shared execution/accounting kernel enforcing causal execution clock, trailing ADV sizing, fill-bar participation cap, Decimal/paise cash + assets - liabilities == NAV identity, corporate action causality, and short-leg policies (`LONG_ONLY`, `INTRADAY`, `FUTURES`).
   - `replay.py`: Backward-compatible facade over `kernel.py`.
   - `parity.py`: Full event-vs-vector parity verification and future-mutation look-ahead detector.

@@ -8,6 +8,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from ..data_layer.store import get_root
 from ..strategies.channel import signals as channel_signals
 from ..strategies.ma import MovingAverage
 from .costs import CostScheduleName, IndiaCostModel, SlippageModelName
@@ -140,6 +141,7 @@ def execute_single_symbol(
             slippage_bps=slippage_bps,
             impact_bps=impact_bps,
             cost_stress=cost_stress,
+            root=get_root(),
         )
     )
 

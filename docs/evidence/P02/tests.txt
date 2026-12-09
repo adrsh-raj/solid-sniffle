@@ -1,17 +1,17 @@
-=== Date ===
-2026-12-09T19:04:23+05:30
-=== Core tests ===
+=== P02 RE-VERIFICATION SUITE (WITH UPSTOX INSTITUTIONAL ADAPTERS) ===
+2026-12-09T19:25:23+05:30
+--- 1. Core unittest ---
 test_gate_and_reconciliation (test_pipeline.PipelineTests.test_gate_and_reconciliation) ... ok
 test_hand_calculated_split_dividend_and_partial_fill (test_pipeline.PipelineTests.test_hand_calculated_split_dividend_and_partial_fill) ... ok
-test_historical_subset_rejected_and_late_receipts_hidden (test_pipeline.PipelineTests.test_historical_subset_rejected_and_late_receipts_hidden) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7ff46ad6df30>
+test_historical_subset_rejected_and_late_receipts_hidden (test_pipeline.PipelineTests.test_historical_subset_rejected_and_late_receipts_hidden) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f416cd3df30>
   obj, end = self.scan_once(s, idx)
 ResourceWarning: Enable tracemalloc to get the object allocation traceback
 ok
-test_holdout_and_idempotent_replay (test_pipeline.PipelineTests.test_holdout_and_idempotent_replay) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7ff46ac0e7a0>
+test_holdout_and_idempotent_replay (test_pipeline.PipelineTests.test_holdout_and_idempotent_replay) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f416c5167a0>
   obj, end = self.scan_once(s, idx)
 ResourceWarning: Enable tracemalloc to get the object allocation traceback
 ok
-test_visibility_and_removed_member (test_pipeline.PipelineTests.test_visibility_and_removed_member) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7ff46ac0e890>
+test_visibility_and_removed_member (test_pipeline.PipelineTests.test_visibility_and_removed_member) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f416c516890>
   obj, end = self.scan_once(s, idx)
 ResourceWarning: Enable tracemalloc to get the object allocation traceback
 ok
@@ -23,10 +23,10 @@ test_duplicates_and_bad_prices (test_upstox.UpstoxDailyTests.test_duplicates_and
 test_visibility_and_fingerprint (test_upstox.UpstoxDailyTests.test_visibility_and_fingerprint) ... ok
 
 ----------------------------------------------------------------------
-Ran 11 tests in 1.602s
+Ran 11 tests in 1.687s
 
 OK
-=== Workstation all tests (unittest) ===
+--- 2. Workstation unittest ---
 test_basket_uses_one_capital_and_keeps_idle_sleeves (test_basket.BasketTests.test_basket_uses_one_capital_and_keeps_idle_sleeves) ... ok
 test_saved_receipt_fetch_and_industry_filter (test_feed.FeedTests.test_saved_receipt_fetch_and_industry_filter) ... ok
 test_accounting_and_metrics (test_m1.WorkstationTests.test_accounting_and_metrics) ... ok
@@ -54,38 +54,42 @@ test_metrics_against_hand_calculated_values (test_p2_engine.P2EngineTests.test_m
 test_no_live_order_placement_code (test_p2_engine.P2EngineTests.test_no_live_order_placement_code) ... ok
 test_p2_api_runs_costs_capacity_and_cache (test_p2_engine.P2EngineTests.test_p2_api_runs_costs_capacity_and_cache) ... ok
 test_short_leg_policy_and_corp_actions (test_p2_engine.P2EngineTests.test_short_leg_policy_and_corp_actions) ... ok
+test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe (test_upstox_institutional.UpstoxInstitutionalTests.test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe) ... ok
+test_token_redacted_in_errors (test_upstox_institutional.UpstoxInstitutionalTests.test_token_redacted_in_errors) ... ok
 
 ----------------------------------------------------------------------
-Ran 27 tests in 4.328s
+Ran 29 tests in 8.447s
 
 OK
-=== Workstation P1+P2 tests (pytest) ===
+--- 3. Pytest institutional suites ---
 ============================= test session starts ==============================
 platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
 cachedir: .pytest_cache
 rootdir: /home/kali/Videos/solid-sniffle
 plugins: anyio-4.16.0
-collecting ... collected 19 items
+collecting ... collected 21 items
 
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_conflicting_vs_identical_duplicates PASSED [  5%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_duckdb_migrations_and_partitioned_parquet PASSED [ 10%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_job_queue_cancel_recovery_and_trial_persistence PASSED [ 15%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_p1_api_endpoints_and_nonfinite_rejection PASSED [ 21%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_pit_future_rejection_and_historical_membership PASSED [ 26%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_quality_diagnostics_and_unsupported_actions PASSED [ 31%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_schemas_reject_nonfinite_and_validate_contracts PASSED [ 36%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_synthetic_generator_determinism_and_labels PASSED [ 42%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_taxonomy_linkage_scope_and_capabilities PASSED [ 47%]
-workstation/tests/test_p1_foundation.py::P1FoundationTests::test_versioned_nse_calendar_and_gaps PASSED [ 52%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_capacity_curve_and_liquidation_days PASSED [ 57%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_full_event_vectorised_parity PASSED [ 63%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_hand_calculated_ledger_and_accounting_invariants PASSED [ 68%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_india_cost_model_slippage_and_stress PASSED [ 73%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_lookahead_detector_and_negative_control PASSED [ 78%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_metrics_against_hand_calculated_values PASSED [ 84%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_no_live_order_placement_code PASSED [ 89%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_p2_api_runs_costs_capacity_and_cache PASSED [ 94%]
-workstation/tests/test_p2_engine.py::P2EngineTests::test_short_leg_policy_and_corp_actions PASSED [100%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_conflicting_vs_identical_duplicates PASSED [  4%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_duckdb_migrations_and_partitioned_parquet PASSED [  9%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_job_queue_cancel_recovery_and_trial_persistence PASSED [ 14%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_p1_api_endpoints_and_nonfinite_rejection PASSED [ 19%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_pit_future_rejection_and_historical_membership PASSED [ 23%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_quality_diagnostics_and_unsupported_actions PASSED [ 28%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_schemas_reject_nonfinite_and_validate_contracts PASSED [ 33%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_synthetic_generator_determinism_and_labels PASSED [ 38%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_taxonomy_linkage_scope_and_capabilities PASSED [ 42%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_versioned_nse_calendar_and_gaps PASSED [ 47%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_capacity_curve_and_liquidation_days PASSED [ 52%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_full_event_vectorised_parity PASSED [ 57%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_hand_calculated_ledger_and_accounting_invariants PASSED [ 61%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_india_cost_model_slippage_and_stress PASSED [ 66%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_lookahead_detector_and_negative_control PASSED [ 71%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_metrics_against_hand_calculated_values PASSED [ 76%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_no_live_order_placement_code PASSED [ 80%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_p2_api_runs_costs_capacity_and_cache PASSED [ 85%]
+workstation/tests/test_p2_engine.py::P2EngineTests::test_short_leg_policy_and_corp_actions PASSED [ 90%]
+workstation/tests/test_upstox_institutional.py::UpstoxInstitutionalTests::test_holidays_charges_vix_corp_actions_fundamentals_intraday_and_expired_probe PASSED [ 95%]
+workstation/tests/test_upstox_institutional.py::UpstoxInstitutionalTests::test_token_redacted_in_errors PASSED [100%]
 
 =============================== warnings summary ===============================
 workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
@@ -93,12 +97,13 @@ workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
     _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-======================== 19 passed, 1 warning in 3.74s =========================
-=== Ruff check ===
+======================== 21 passed, 1 warning in 7.51s =========================
+--- 4. Ruff lint check ---
 All checks passed!
-=== Frontend TypeScript check ===
+ruff check OK
+--- 5. Frontend TypeScript check ---
 frontend tsc OK
-=== Gravitas doctor ===
+--- 6. Gravitas doctor ---
 {
   "gravitas_core_detected": true,
   "core_path": "/home/kali/Videos/solid-sniffle/.agents/skills/gravitas",
@@ -111,3 +116,4 @@ frontend tsc OK
   "native_hooks_available": false,
   "native_plugin_action": "Install or check `agy`, then run `agy plugin list --json` to inspect native plugin state."
 }
+ALL CHECKS PASSED

@@ -84,6 +84,24 @@ from .schemas import (
 from .signals.registry import STRATEGY_REGISTRY, get_strategy_plugin, list_strategies
 from .strategies.ma import MovingAverage, Parameters
 from .upstox_feed import router as upstox_router
+from .validation import (
+    break_down_regimes,
+    combinatorial_purged_cv,
+    deflated_sharpe_ratio,
+    effective_independent_trials,
+    ensure_holdout_registered,
+    generate_validation_warnings,
+    minimum_track_record_length,
+    parameter_stability_scan,
+    probabilistic_sharpe_ratio,
+    probability_of_backtest_overfitting,
+    run_cost_and_delay_stress,
+    run_monte_carlo,
+    run_placebo_tests,
+    slice_excluding_holdout,
+    unlock_holdout,
+    walk_forward_validation,
+)
 
 lock = threading.RLock()
 HERE = Path(__file__).parent
@@ -151,6 +169,8 @@ class RunRequest(StrictModel):
     multiplier: PositiveFloat = 1.0
     has_futures_chain: bool = False
     include_analytics: bool = False
+    respect_holdout: bool = False
+    include_holdout: bool = False
     optional_data: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -669,6 +689,13 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     parquet_file,
                     filters=[("symbol", "=", req.symbol)] if req.symbol is not None else None,
                 )
+                if req.respect_holdout:
+                    bars, _ = slice_excluding_holdout(
+                        req.dataset,
+                        bars,
+                        include_holdout=req.include_holdout,
+                        root=data.ROOT,
+                    )
                 if bars.empty:
                     raise ValueError("Symbol absent from dataset")
                 if req.adjusted and not meta.get("has_actions"):
@@ -1249,6 +1276,327 @@ def risk_layer_ablation_endpoint(req: RiskEvaluateRequest):
         borrow_verified=req.borrow_verified,
     )
     return _sanitize_json_numbers({"dataset": req.dataset, "ablation": ablation})
+
+
+class ValidationRunRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    strategy: str = "MA crossover"
+    symbol: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    candidate_params: list[dict[str, Any]] | None = None
+    capital: PositiveFloat = 100000.0
+    cost_model: str = "india_delivery"
+    include_holdout: bool = False
+    n_mc_sims: int = Field(200, ge=25, le=1000)
+    seed: int = 42
+
+
+class WalkForwardRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    strategy: str = "MA crossover"
+    symbol: str | None = None
+    param_grid: list[dict[str, Any]] = Field(
+        default_factory=lambda: [{"fast": 5, "slow": 15}, {"fast": 10, "slow": 30}]
+    )
+    window_type: Literal["rolling", "anchored"] = "rolling"
+    train_bars: int = Field(45, ge=15, le=500)
+    test_bars: int = Field(15, ge=5, le=200)
+    step_bars: int = Field(15, ge=5, le=200)
+    cost_model: str = "india_delivery"
+    include_holdout: bool = False
+
+
+class StabilityScanRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    strategy: str = "MA crossover"
+    symbol: str | None = None
+    param_x: str = "fast"
+    x_values: list[Any] = Field(default_factory=lambda: [5, 8, 12])
+    param_y: str = "slow"
+    y_values: list[Any] = Field(default_factory=lambda: [20, 30, 40])
+    base_params: dict[str, Any] = Field(default_factory=dict)
+    cost_model: str = "india_delivery"
+    include_holdout: bool = False
+
+
+class CPCVRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    strategy: str = "S19"
+    params: dict[str, Any] = Field(default_factory=dict)
+    n_groups: int = Field(6, ge=4, le=10)
+    k_test: int = Field(2, ge=1, le=4)
+    label_horizon: int = Field(5, ge=1, le=30)
+    embargo_bars: int = Field(5, ge=0, le=30)
+    include_holdout: bool = False
+
+
+class HoldoutUnlockRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    reviewer: str = Field(min_length=2)
+    reason: str = Field(min_length=5)
+
+
+def _eval_strategy_slice_for_validation(
+    bars_slice: pd.DataFrame,
+    strategy_id: str,
+    params: dict[str, Any],
+    *,
+    sector_map: dict[str, str],
+    cost_model: str = "india_delivery",
+    cost_stress: float = 1.0,
+    delay_bars: int = 0,
+    capital: float = 100000.0,
+) -> dict[str, Any]:
+    is_s_plugin = strategy_id.strip().upper() in STRATEGY_REGISTRY
+    targets_by_sym: dict[str, pd.Series] = {}
+    if is_s_plugin:
+        plug = get_strategy_plugin(strategy_id)
+        opt = {"sector_map": sector_map, "linkage_graph": get_linkage_graph(data.ROOT)}
+        sig_res = plug.transform(bars_slice, params=params, optional_data=opt)
+        if not sig_res["available"]:
+            raise ValueError(sig_res["data_status"])
+        sf = sig_res["signals"]
+        is_ov = sig_res["output_type"] == "overlay"
+        for sym_k, s_part in sf.groupby("symbol", sort=False):
+            sc = s_part["normalised_score"].astype(float)
+            if is_ov:
+                tgt = sc.apply(lambda v: 1 if pd.notna(v) and v >= 0.5 else 0)
+            else:
+                tgt = sc.apply(lambda v: 1 if pd.notna(v) and v > 0.05 else (-1 if pd.notna(v) and v < -0.05 else 0))
+            targets_by_sym[str(sym_k)] = tgt.reset_index(drop=True)
+    run_param = Parameters() if is_s_plugin else Parameters(**(params or {}))
+    run_strat = "MA crossover" if is_s_plugin else strategy_id
+    members = []
+    n_syms = max(1, bars_slice["symbol"].nunique())
+    alloc = capital / n_syms
+    for sym_k, part in bars_slice.groupby("symbol"):
+        kw: dict[str, Any] = {"cost_model": cost_model, "cost_stress": cost_stress, "delay_bars": delay_bars}
+        if is_s_plugin:
+            kw["custom_targets"] = targets_by_sym[str(sym_k)]
+        members.append(run(part.reset_index(drop=True), run_param, alloc, "vectorised", False, run_strat, **kw))
+    return members[0] if len(members) == 1 else aggregate(members, capital)
+
+
+@app.get("/api/validation/holdout/{dataset_id}")
+def holdout_status_endpoint(dataset_id: str):
+    meta, bars, _ = _load_dataset_bars_and_sectors(dataset_id)
+    return ensure_holdout_registered(meta["id"], bars=bars, root=data.ROOT)
+
+
+@app.post("/api/validation/holdout/unlock")
+def holdout_unlock_endpoint(req: HoldoutUnlockRequest):
+    _, bars, _ = _load_dataset_bars_and_sectors(req.dataset)
+    return unlock_holdout(req.dataset, reviewer=req.reviewer, reason=req.reason, bars=bars, root=data.ROOT)
+
+
+@app.get("/api/validation/reports")
+def list_validation_reports(dataset_id: str | None = None):
+    with lock, data.database() as db:
+        if dataset_id:
+            rows = db.execute(
+                "SELECT report_json FROM validation_reports WHERE dataset_id=? ORDER BY created_at DESC",
+                [dataset_id],
+            ).fetchall()
+        else:
+            rows = db.execute("SELECT report_json FROM validation_reports ORDER BY created_at DESC LIMIT 50").fetchall()
+    return [json.loads(r[0]) for r in rows]
+
+
+@app.post("/api/validation/walk-forward")
+def validation_walk_forward_endpoint(req: WalkForwardRequest):
+    _, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
+    dev_bars, holdout_status = slice_excluding_holdout(
+        req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
+    )
+    wf = walk_forward_validation(
+        dev_bars,
+        lambda sl, p: _eval_strategy_slice_for_validation(
+            sl, req.strategy, p, sector_map=sector_map, cost_model=req.cost_model
+        ),
+        param_grid=req.param_grid,
+        window_type=req.window_type,
+        train_bars=req.train_bars,
+        test_bars=req.test_bars,
+        step_bars=req.step_bars,
+        strategy_id=req.strategy,
+        dataset_id=req.dataset,
+        record_trials_root=data.ROOT,
+    )
+    return _sanitize_json_numbers({
+        "dataset": req.dataset,
+        "strategy": req.strategy,
+        "holdout": holdout_status,
+        "walk_forward": wf,
+    })
+
+
+@app.post("/api/validation/stability")
+def validation_stability_endpoint(req: StabilityScanRequest):
+    _, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
+    dev_bars, holdout_status = slice_excluding_holdout(
+        req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
+    )
+    scan = parameter_stability_scan(
+        lambda p: _eval_strategy_slice_for_validation(
+            dev_bars, req.strategy, p, sector_map=sector_map, cost_model=req.cost_model
+        ),
+        param_x_name=req.param_x,
+        param_x_values=req.x_values,
+        param_y_name=req.param_y,
+        param_y_values=req.y_values,
+        base_params=req.base_params,
+        strategy_id=req.strategy,
+        dataset_id=req.dataset,
+        record_trials_root=data.ROOT,
+    )
+    return _sanitize_json_numbers({"dataset": req.dataset, "holdout": holdout_status, **scan})
+
+
+@app.post("/api/validation/cpcv")
+def validation_cpcv_endpoint(req: CPCVRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    dev_bars, holdout_status = slice_excluding_holdout(
+        req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
+    )
+    sf = extract_strategy_signal_frame(
+        dev_bars, req.strategy, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+    )
+    piv_c = dev_bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
+    piv_o = dev_bars.pivot_table(index="timestamp", columns="symbol", values="open").sort_index()
+    nxt_r = (piv_c.shift(-1) / piv_o.shift(-1) - 1.0).mean(axis=1).fillna(0.0)
+    piv_s = sf.pivot_table(index="timestamp", columns="symbol", values="normalised_score").reindex(piv_c.index).fillna(0.0)
+    feat = np.column_stack([piv_s.mean(axis=1).to_numpy(dtype=float), piv_s.std(axis=1).fillna(0.0).to_numpy(dtype=float)])
+    cpcv = combinatorial_purged_cv(
+        feat[:-1],
+        nxt_r.to_numpy(dtype=float)[:-1],
+        n_groups=req.n_groups,
+        k_test=req.k_test,
+        label_horizon=req.label_horizon,
+        embargo_bars=req.embargo_bars,
+    )
+    return _sanitize_json_numbers({"dataset": req.dataset, "holdout": holdout_status, "cpcv": cpcv})
+
+
+@app.post("/api/validation/run")
+def validation_run_endpoint(req: ValidationRunRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
+    dev_bars, holdout_status = slice_excluding_holdout(
+        req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
+    )
+
+    base_res = _eval_strategy_slice_for_validation(
+        dev_bars, req.strategy, req.params, sector_map=sector_map, cost_model=req.cost_model, capital=req.capital
+    )
+    eq = np.asarray([float(x["equity"]) for x in base_res["ledger"]], dtype=float)
+    rets = np.diff(eq) / eq[:-1] if len(eq) >= 2 else np.array([0.0])
+
+    trial_stats = jobs.list_trials(limit=200, root=data.ROOT)
+    raw_trials = max(1, int(trial_stats["total_attempts"]) + 1)
+    distinct_trials = max(1, int(trial_stats["effective_distinct_configs"]) + 1)
+
+    pbo_res: dict[str, Any] | None = None
+    cand_mat: np.ndarray | None = None
+    if req.candidate_params and len(req.candidate_params) >= 2:
+        cand_cols: list[np.ndarray] = []
+        for cp_dict in req.candidate_params:
+            jobs.record_trial(
+                config_id=f"pbo_{req.strategy}_{hash(frozenset(cp_dict.items()))}",
+                run_id=None,
+                dataset_id=req.dataset,
+                strategy_id=req.strategy,
+                status="succeeded",
+                params=cp_dict,
+                root=data.ROOT,
+            )
+            cr = _eval_strategy_slice_for_validation(
+                dev_bars, req.strategy, cp_dict, sector_map=sector_map, cost_model=req.cost_model, capital=req.capital
+            )
+            c_eq = np.asarray([float(x["equity"]) for x in cr["ledger"]], dtype=float)
+            cand_cols.append(np.diff(c_eq) / c_eq[:-1])
+        cand_mat = np.column_stack(cand_cols)
+        pbo_res = probability_of_backtest_overfitting(cand_mat)
+
+    eff_trials = effective_independent_trials(cand_mat, raw_trials=distinct_trials)
+    psr_res = probabilistic_sharpe_ratio(rets, benchmark_sr_per_bar=0.0)
+    dsr_res = deflated_sharpe_ratio(rets, n_trials=raw_trials, effective_trials=eff_trials)
+    mintrl_res = minimum_track_record_length(rets, benchmark_sr_per_bar=0.0)
+    mc_res = run_monte_carlo(rets, capital=req.capital, n_sims=req.n_mc_sims, seed=req.seed)
+    stress_res = run_cost_and_delay_stress(
+        lambda cm, dl: _eval_strategy_slice_for_validation(
+            dev_bars,
+            req.strategy,
+            req.params,
+            sector_map=sector_map,
+            cost_model=req.cost_model,
+            cost_stress=cm,
+            delay_bars=dl,
+            capital=req.capital,
+        )
+    )
+    regime_res = break_down_regimes(base_res["ledger"])
+    placebo_res = (
+        run_placebo_tests(dev_bars, req.strategy, params=req.params, sector_map=sector_map, seed=req.seed)
+        if req.strategy.strip().upper() in STRATEGY_REGISTRY
+        else {"available": False, "reason": "placebo_sector_applicable_to_S01_S20_plugins"}
+    )
+
+    c2x = next((r["total_return"] for r in stress_res["cost_stress"] if abs(r["cost_multiplier"] - 2.0) < 1e-6), None)
+    d1 = next((r["total_return"] for r in stress_res["delay_stress"] if r["delay_bars"] == 1), None)
+    cal_state = str((meta.get("quality") or {}).get("calendar_state") or "UNVERIFIED")
+    sched_info = get_effective_schedules(data.ROOT).get(req.cost_model, {})
+    eff_cost_mode = str(sched_info.get("default_cost_mode") or "ILLUSTRATIVE")
+    warnings = generate_validation_warnings(
+        n_trials=raw_trials,
+        trade_count=int(base_res.get("fill_count", len(base_res.get("fills", []))) // 2),
+        dsr=dsr_res.get("dsr"),
+        pbo=pbo_res.get("pbo") if pbo_res else None,
+        cost_stress_2x_return=c2x,
+        delay_1_return=d1,
+        holdout_unlock_count=int(holdout_status.get("unlock_count", 0)),
+        synthetic=bool(meta["synthetic"]),
+        cost_mode=eff_cost_mode,
+        calendar_state=cal_state,
+        regime_buckets=regime_res.get("regime_buckets"),
+    )
+
+    rep_id = uuid.uuid4().hex[:16]
+    payload = _sanitize_json_numbers({
+        "report_id": rep_id,
+        "dataset": req.dataset,
+        "strategy": req.strategy,
+        "synthetic": meta["synthetic"],
+        "holdout": holdout_status,
+        "trial_count": raw_trials,
+        "effective_trials": eff_trials,
+        "psr": psr_res,
+        "dsr": dsr_res,
+        "min_trl": mintrl_res,
+        "pbo": pbo_res,
+        "monte_carlo": mc_res,
+        "cost_and_delay_stress": stress_res,
+        "regime_breakdown": regime_res,
+        "placebos": placebo_res,
+        "warnings": warnings,
+    })
+    with lock, data.database() as db:
+        db.execute(
+            "INSERT INTO validation_reports VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [
+                rep_id,
+                None,
+                req.dataset,
+                req.strategy,
+                raw_trials,
+                float(eff_trials),
+                psr_res.get("psr"),
+                dsr_res.get("dsr"),
+                pbo_res.get("pbo") if pbo_res else None,
+                int(holdout_status.get("unlock_count", 0)),
+                json.dumps(payload, allow_nan=False),
+                datetime.now(UTC).isoformat(),
+            ],
+        )
+    return payload
 
 
 @app.get("/api/runs/{key}")

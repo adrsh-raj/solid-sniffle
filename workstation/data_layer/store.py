@@ -195,6 +195,106 @@ _MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "004_governance_validation_workspaces",
+        """
+        CREATE TABLE IF NOT EXISTS holdout_registry(
+            dataset_id VARCHAR PRIMARY KEY,
+            cutoff_date VARCHAR,
+            holdout_fraction DOUBLE,
+            locked BOOLEAN,
+            unlock_count INTEGER,
+            last_unlocked_at VARCHAR,
+            last_unlocked_by VARCHAR,
+            last_reason VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS validation_reports(
+            report_id VARCHAR PRIMARY KEY,
+            run_id VARCHAR,
+            dataset_id VARCHAR,
+            strategy_id VARCHAR,
+            trial_count INTEGER,
+            effective_trials DOUBLE,
+            psr DOUBLE,
+            dsr DOUBLE,
+            pbo DOUBLE,
+            holdout_used_count INTEGER,
+            report_json VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS preregistrations(
+            prereg_id VARCHAR PRIMARY KEY,
+            strategy_id VARCHAR,
+            dataset_id VARCHAR,
+            hypothesis VARCHAR,
+            success_criteria_json VARCHAR,
+            planned_trials INTEGER,
+            lock_hash VARCHAR,
+            locked_at VARCHAR,
+            deviations_json VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS dossiers(
+            dossier_id VARCHAR PRIMARY KEY,
+            strategy_id VARCHAR,
+            version VARCHAR,
+            stage VARCHAR,
+            run_id VARCHAR,
+            payload_json VARCHAR,
+            updated_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS ic_decisions(
+            decision_id VARCHAR PRIMARY KEY,
+            dossier_id VARCHAR,
+            strategy_id VARCHAR,
+            from_stage VARCHAR,
+            to_stage VARCHAR,
+            verdict VARCHAR,
+            reviewer_role VARCHAR,
+            notes VARCHAR,
+            evidence_refs_json VARCHAR,
+            score_total DOUBLE,
+            hard_blocks_json VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS research_journal(
+            entry_id VARCHAR PRIMARY KEY,
+            title VARCHAR,
+            body VARCHAR,
+            strategy_id VARCHAR,
+            run_ids_json VARCHAR,
+            tags_json VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS paper_observations(
+            obs_id VARCHAR PRIMARY KEY,
+            strategy_id VARCHAR,
+            obs_date VARCHAR,
+            realized_return DOUBLE,
+            realized_ic DOUBLE,
+            predicted_return DOUBLE,
+            source VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS model_risk_register(
+            model_id VARCHAR PRIMARY KEY,
+            owner VARCHAR,
+            version VARCHAR,
+            assumptions VARCHAR,
+            limitations VARCHAR,
+            last_validated_at VARCHAR,
+            status VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS workspaces(
+            workspace_id VARCHAR PRIMARY KEY,
+            name VARCHAR,
+            layout_json VARCHAR,
+            state_json VARCHAR,
+            notes VARCHAR,
+            updated_at VARCHAR
+        );
+        """,
+    ),
 ]
 
 

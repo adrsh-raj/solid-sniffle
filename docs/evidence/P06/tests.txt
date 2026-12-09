@@ -1,0 +1,25 @@
+=== PYTEST P6 ===
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: hypothesis-6.170.35, cov-7.1.0, anyio-4.16.0
+collecting ... collected 4 items
+
+workstation/tests/test_p6_validation.py::P6ValidationTests::test_monte_carlo_placebo_cost_stress_and_multi_seed_null PASSED [ 25%]
+workstation/tests/test_p6_validation.py::P6ValidationTests::test_p6_api_holdout_lock_unlock_and_full_validation PASSED [ 50%]
+workstation/tests/test_p6_validation.py::P6ValidationTests::test_psr_dsr_mintrl_exact_reference_math_and_cscv_pbo PASSED [ 75%]
+workstation/tests/test_p6_validation.py::P6ValidationTests::test_purged_cv_cpcv_walk_forward_and_trial_persistence PASSED [100%]
+
+=============================== warnings summary ===============================
+workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
+  /home/kali/Videos/solid-sniffle/workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 4 passed, 1 warning in 17.03s =========================
+=== RUFF CHECK P6 ===
+All checks passed!
+=== CORE UNITTEST ===
+=== WORKSTATION UNITTEST ===

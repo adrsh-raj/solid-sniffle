@@ -44,6 +44,14 @@ from .engine.costs import (
     register_fee_schedule,
 )
 from .engine.replay import run
+from .research_lab.combine import CombineMethod, combine_signals_walk_forward
+from .research_lab.diagnostics import compute_signal_diagnostics, orthogonalise_signal
+from .research_lab.runner import extract_strategy_signal_frame
+from .research_lab.signals import (
+    ForwardReturnBasis,
+    PreprocessStep,
+    apply_signal_pipeline,
+)
 from .schemas import (
     FeeScheduleEntry,
     FiniteFloat,
@@ -754,6 +762,137 @@ def cancel_job_endpoint(job_id: str):
 @app.get("/api/trials")
 def get_trials():
     return jobs.list_trials(root=data.ROOT)
+
+
+class SignalDiagnosticsRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    strategy: str = "MA crossover"
+    params: dict[str, Any] = Field(default_factory=dict)
+    symbol: str | None = None
+    preprocessing: list[PreprocessStep] = Field(default_factory=list)
+    horizons: list[int] = Field(default_factory=lambda: [1, 2, 5, 10, 20])
+    forward_return_basis: ForwardReturnBasis = "next_open_to_close"
+    n_quantiles: int = Field(5, ge=2, le=10)
+    assumed_cost_bps: NonNegativeFloat = 15.0
+
+
+class OrthogonaliseRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    target_strategy: str = "MA crossover"
+    factor_strategies: list[str] = Field(default_factory=lambda: ["cross_sectional_momentum", "trailing_volatility"])
+    horizon: int = Field(5, ge=1, le=60)
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+class SignalCombineRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    strategies: list[str] = Field(default_factory=lambda: ["MA crossover", "Channel breakout"])
+    method: CombineMethod = "ic_weighted"
+    horizon: int = Field(5, ge=1, le=60)
+    min_train_dates: int = Field(25, ge=5, le=500)
+    forward_return_basis: ForwardReturnBasis = "next_open_to_close"
+    params: dict[str, Any] = Field(default_factory=dict)
+
+
+def _load_dataset_bars_and_sectors(dataset_id: str, symbol: str | None = None) -> tuple[dict[str, Any], pd.DataFrame, dict[str, str]]:
+    with lock, data.database() as db:
+        meta_row = db.execute("SELECT meta FROM datasets WHERE id=?", [dataset_id]).fetchone()
+        if not meta_row:
+            raise HTTPException(404, "Dataset absent")
+        meta = json.loads(meta_row[0])
+        parquet_file = Path(meta.get("parquet_path") or (data.ROOT / (dataset_id + ".parquet")))
+        if not parquet_file.exists():
+            parquet_file = data.ROOT / (dataset_id + ".parquet")
+        bars = pd.read_parquet(
+            parquet_file,
+            filters=[("symbol", "=", symbol)] if symbol is not None else None,
+        )
+        if bars.empty:
+            raise ValueError("Dataset or selected symbol has zero bars")
+        inst_rows = db.execute("SELECT symbol, sector FROM instruments").fetchall()
+        sector_map = {str(r[0]): str(r[1]) for r in inst_rows if r[1]}
+    return meta, bars, sector_map
+
+
+@app.post("/api/research/diagnostics")
+def research_signal_diagnostics(req: SignalDiagnosticsRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
+    raw_sf = extract_strategy_signal_frame(
+        bars,
+        req.strategy,
+        dataset_hash=meta["id"],
+        params=req.params,
+        sector_map=sector_map,
+    )
+    proc_sf = apply_signal_pipeline(raw_sf, req.preprocessing)
+    diag = compute_signal_diagnostics(
+        proc_sf,
+        bars,
+        horizons=tuple(int(h) for h in req.horizons),
+        forward_return_basis=req.forward_return_basis,
+        n_quantiles=req.n_quantiles,
+        assumed_cost_bps=req.assumed_cost_bps,
+    )
+    return {
+        "dataset": req.dataset,
+        "strategy": req.strategy,
+        "synthetic": meta["synthetic"],
+        "preprocessing": req.preprocessing,
+        "diagnostics": diag,
+    }
+
+
+@app.post("/api/research/orthogonalise")
+def research_orthogonalise(req: OrthogonaliseRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    target_sf = extract_strategy_signal_frame(
+        bars, req.target_strategy, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+    )
+    factors = {
+        f: extract_strategy_signal_frame(
+            bars, f, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+        )
+        for f in req.factor_strategies
+    }
+    res = orthogonalise_signal(target_sf, factors, bars, horizon=req.horizon)
+    return {
+        "dataset": req.dataset,
+        "target_strategy": req.target_strategy,
+        "horizon": res["horizon"],
+        "factors": res["factors"],
+        "raw_ic": res["raw_ic"],
+        "residual_ic": res["residual_ic"],
+        "mean_factor_r2": res["mean_factor_r2"],
+        "correlation_matrix": res["correlation_matrix"],
+    }
+
+
+@app.post("/api/research/combine")
+def research_combine(req: SignalCombineRequest):
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    sigs = {
+        s: extract_strategy_signal_frame(
+            bars, s, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+        )
+        for s in req.strategies
+    }
+    res = combine_signals_walk_forward(
+        sigs,
+        bars,
+        method=req.method,
+        horizon=req.horizon,
+        min_train_dates=req.min_train_dates,
+        forward_return_basis=req.forward_return_basis,
+    )
+    return {
+        "dataset": req.dataset,
+        "method": res["method"],
+        "horizon": res["horizon"],
+        "signals": res["signals"],
+        "evaluated_dates": res["evaluated_dates"],
+        "weight_history": res["weight_history"][-25:],
+        "oos_diagnostics": res["oos_diagnostics"],
+    }
 
 
 @app.get("/api/runs/{key}")

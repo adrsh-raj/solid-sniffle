@@ -607,7 +607,8 @@ function App() {
     [err, fail] = useState(""),
     [view, setView] = useState("Equity"),
     [blot, setBlot] = useState(false),
-    [bar, setBar] = useState<number | null>(null);
+    [bar, setBar] = useState<number | null>(null),
+    [sigLab, setSigLab] = useState<Record<string, any> | null>(null);
   const { run, setRun } = useDesk(),
     d = ds.find((x) => x.id === id);
   function pick(x: Dataset) {
@@ -615,7 +616,31 @@ function App() {
     setId(x.id);
     setSymbol("");
     setComparison([]);
+    setSigLab(null);
     useDesk.setState({ run: null });
+  }
+  async function runSignalLab(x: string, s: string) {
+    if (!x || !algos.length) return;
+    setBusy(true);
+    fail("");
+    try {
+      const res = await api("research/diagnostics", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: x,
+          strategy: algos[0],
+          symbol: s || null,
+          params: { fast, slow },
+          preprocessing: ["winsorise", "z_score"],
+        }),
+      });
+      setSigLab(res.diagnostics);
+    } catch (e) {
+      fail(String(e));
+    } finally {
+      setBusy(false);
+    }
   }
   async function execute(x: string, s: string) {
     setBusy(true);
@@ -793,10 +818,37 @@ function App() {
             <button className="primary" disabled={!id || busy || !algos.length}>
               {busy ? "Running…" : "Run backtest ↵"}
             </button>
+            <button
+              type="button"
+              disabled={!id || busy || !algos.length}
+              onClick={() => runSignalLab(id, symbol)}
+            >
+              Signal Lab (IC)
+            </button>
           </form>
         </aside>
         <article>
           {err && <p role="alert">{err}</p>}
+          {sigLab && (
+            <section>
+              <h2>Signal Research Lab ({sigLab.mode})</h2>
+              {sigLab.mode === "cross_sectional" && sigLab.horizons?.["5"] ? (
+                <p>
+                  H5 Mean IC: {sigLab.horizons["5"].mean_ic ?? "N/A"} · ICIR:{" "}
+                  {sigLab.horizons["5"].icir ?? "N/A"} · HAC t:{" "}
+                  {sigLab.horizons["5"].hac_t_stat ?? "N/A"} · Rec Horizon:{" "}
+                  {sigLab.recommended_holding_horizon}d · Coverage:{" "}
+                  {fmt((sigLab.coverage?.coverage_ratio ?? 0) * 100)}%
+                </p>
+              ) : (
+                <p>
+                  Time-Series Mode · Autocorr:{" "}
+                  {sigLab.time_series_autocorrelation ?? "N/A"} · H5 Spread:{" "}
+                  {sigLab.horizons?.["5"]?.long_short_spread ?? "N/A"}
+                </p>
+              )}
+            </section>
+          )}
           {comparison.length > 0 && (
             <section>
               <h2>Strategy comparison</h2>

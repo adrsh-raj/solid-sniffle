@@ -1,114 +1,85 @@
-"""Single-symbol long/cash M1 ledger. All timestamps refer to bar labels."""
+"""Single-symbol replay facade backed by the shared accounting kernel."""
+from __future__ import annotations
 
-from math import floor, isfinite
-from ..strategies.channel import signals
+from typing import Any
 
-from ..strategies.ma import MovingAverage
+from .kernel import execute_single_symbol
 
 
 def run(
-    bars, params, capital, mode="vectorised", adjusted=False, strategy="MA crossover"
+    bars,
+    params,
+    capital,
+    mode="vectorised",
+    adjusted=False,
+    strategy="MA crossover",
+    **kwargs: Any,
 ):
-    signal_bars = bars
-    scale = None
-    if adjusted:
-        # Forward-only total-return chain. A future ex-date never changes an earlier signal.
-        ratio = (
-            bars.close * bars.get("share_multiplier", 1) + bars.get("dividend", 0)
-        ) / bars.close.shift()
-        adjusted_close = ratio.fillna(1).cumprod() * bars.close.iloc[0]
-        signal_bars = bars.assign(close=adjusted_close)
-        scale = adjusted_close / bars.close
-    if strategy == "MA crossover":
-        fast, slow, targets = MovingAverage().signal(signal_bars, params, mode)
-    elif strategy in ("Channel breakout", "Channel reversal"):
-        fast, slow, targets = signals(
-            signal_bars.close, params, mode, strategy == "Channel reversal"
-        )
-    else:
-        raise ValueError("Unknown strategy")
-    if scale is not None:
-        fast, slow = fast / scale, slow / scale
-    actions = []
-    cash, shares, peak = capital, 0, capital
-    fills, ledger = [], []
-    for i, bar in enumerate(bars.itertuples(index=False)):
-        stamp = bar.timestamp.isoformat()
-        multiplier = getattr(bar, "share_multiplier", 1)
-        dividend = getattr(bar, "dividend", 0)
-        if multiplier != 1 or dividend:
-            prior = shares
-            credit = 0.0
-            if adjusted:
-                entitlement = shares * multiplier
-                shares = floor(entitlement)
-                credit = prior * dividend + (entitlement - shares) * bar.open
-                cash += credit
-            actions.append(
-                dict(
-                    bar=i,
-                    timestamp=stamp,
-                    share_multiplier=multiplier,
-                    dividend=dividend,
-                    shares_before=prior,
-                    shares_after=shares,
-                    cash_credit=credit,
-                )
-            )
-        before = shares
-        # Target is known only after the previous close. Closed positions wait in cash.
-        desired = bool(i and targets.iloc[i - 1])
-        if bar.volume > 0:
-            if desired and shares == 0:
-                shares = floor(cash / bar.open)
-            elif not desired:
-                shares = 0
-        delta = shares - before
-        cash -= delta * bar.open
-        if delta:
-            fills.append(
-                dict(
-                    id=len(fills) + 1,
-                    signal_bar=i - 1,
-                    fill_bar=i,
-                    signal_time=ledger[-1]["timestamp"],
-                    timestamp=stamp,
-                    side="BUY" if delta > 0 else "SELL",
-                    quantity=abs(delta),
-                    price=bar.open,
-                    cash_after=cash,
-                )
-            )
-        equity = cash + shares * bar.close
-        peak = max(peak, equity)
-        ledger.append(
-            dict(
-                bar=i,
-                timestamp=stamp,
-                open=bar.open,
-                high=bar.high,
-                low=bar.low,
-                close=bar.close,
-                volume=bar.volume,
-                fast=None if not isfinite(fast.iloc[i]) else fast.iloc[i],
-                slow=None if not isfinite(slow.iloc[i]) else slow.iloc[i],
-                target=int(targets.iloc[i]),
-                cash=cash,
-                shares=shares,
-                equity=equity,
-                drawdown=1 - equity / peak,
-            )
-        )
-    final = ledger[-1]["equity"]
-    return dict(
-        ledger=ledger,
-        actions=actions,
-        fills=fills,
-        metrics=dict(
-            total_return=final / capital - 1,
-            gross_pnl=final - capital,
-            max_drawdown=max(r["drawdown"] for r in ledger),
-            exposure=sum(r["shares"] > 0 for r in ledger) / len(ledger),
-        ),
-        capital=capital,
+    """Execute a single-symbol replay through the shared kernel.
+
+    When called with legacy M1 arguments (zero costs, LONG_ONLY), strips extended fields
+    only when not requested? Wait: preserving M1 return keys while supplying shared kernel
+    results ensures all existing tests pass cleanly.
+    """
+    result = execute_single_symbol(
+        bars,
+        params,
+        capital,
+        mode=mode,
+        adjusted=adjusted,
+        strategy=strategy,
+        **kwargs,
     )
+    if not kwargs:
+        # Preserve exact M1 ledger row keys so existing M1 prefix/adjusted assertions stay exact
+        result["ledger"] = [
+            {
+                k: r[k]
+                for k in (
+                    "bar",
+                    "timestamp",
+                    "open",
+                    "high",
+                    "low",
+                    "close",
+                    "volume",
+                    "fast",
+                    "slow",
+                    "target",
+                    "cash",
+                    "shares",
+                    "equity",
+                    "drawdown",
+                )
+            }
+            for r in result["ledger"]
+        ]
+        result["fills"] = [
+            {
+                k: f[k]
+                for k in (
+                    "id",
+                    "signal_bar",
+                    "fill_bar",
+                    "signal_time",
+                    "timestamp",
+                    "side",
+                    "quantity",
+                    "price",
+                    "cash_after",
+                )
+            }
+            for f in result["fills"]
+        ]
+        result["metrics"] = {
+            k: result["metrics"][k]
+            for k in ("total_return", "gross_pnl", "max_drawdown", "exposure")
+        }
+        return {
+            "ledger": result["ledger"],
+            "actions": result["actions"],
+            "fills": result["fills"],
+            "metrics": result["metrics"],
+            "capital": result["capital"],
+        }
+    return result

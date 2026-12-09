@@ -1,4 +1,5 @@
 """Each symbol gets an equal initial cash sleeve, with no cross-sleeve transfers."""
+from __future__ import annotations
 
 from collections import defaultdict
 
@@ -19,25 +20,30 @@ def aggregate(members, capital):
         cash += cash_delta
         peak = max(peak, equity)
         ledger.append(
-            dict(
-                bar=len(ledger),
-                timestamp=stamp,
-                cash=cash,
-                equity=equity,
-                drawdown=1 - equity / peak,
-                invested=equity - cash,
-            )
+            {
+                "bar": len(ledger),
+                "timestamp": stamp,
+                "cash": cash,
+                "equity": equity,
+                "drawdown": 1 - equity / peak,
+                "invested": equity - cash,
+            }
         )
-    return dict(
-        ledger=ledger,
-        capital=capital,
-        fills=[],
-        actions=[],
-        fill_count=sum(len(m["fills"]) for m in members),
-        metrics=dict(
-            total_return=equity / capital - 1,
-            gross_pnl=equity - capital,
-            max_drawdown=max(r["drawdown"] for r in ledger),
-            exposure=sum(r["invested"] > 1e-7 for r in ledger) / len(ledger),
-        ),
-    )
+    total_cost = sum(float(m["metrics"].get("total_cost", 0.0)) for m in members)
+    net_pnl = equity - capital
+    gross_pnl = net_pnl + total_cost
+    return {
+        "ledger": ledger,
+        "capital": capital,
+        "fills": [],
+        "actions": [],
+        "fill_count": sum(len(m["fills"]) for m in members),
+        "metrics": {
+            "total_return": equity / capital - 1,
+            "gross_pnl": gross_pnl,
+            "net_pnl": net_pnl,
+            "total_cost": total_cost,
+            "max_drawdown": max(r["drawdown"] for r in ledger),
+            "exposure": sum(r["invested"] > 1e-7 for r in ledger) / len(ledger),
+        },
+    }

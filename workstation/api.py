@@ -30,11 +30,17 @@ from .data_layer.reference import (
 from .data_layer.store import connect, current_code_version
 from .data_layer.synthetic import SyntheticMode, generate_synthetic_dataset
 from .engine.basket import aggregate
+from .engine.capacity import analyze_capacity
+from .engine.costs import INDIA_SCHEDULES, CostScheduleName, SlippageModelName
 from .engine.replay import run
 from .schemas import (
+    FiniteFloat,
     LinkageEdge,
+    NonNegativeFloat,
+    PartialFillPolicy,
     PositiveFloat,
     ScopeSelection,
+    ShortLegPolicy,
     StrictModel,
     TaxonomySector,
 )
@@ -49,6 +55,11 @@ VERSION = hashlib.sha256(
         for name in (
             "engine/replay.py",
             "engine/basket.py",
+            "engine/kernel.py",
+            "engine/costs.py",
+            "engine/metrics.py",
+            "engine/capacity.py",
+            "engine/parity.py",
             "strategies/ma.py",
             "strategies/channel.py",
         )
@@ -82,6 +93,35 @@ class RunRequest(StrictModel):
     params: Parameters = Field(default_factory=Parameters)
     capital: PositiveFloat = Field(100000.0, le=1e12)
     seed: int | None = None
+    cost_model: CostScheduleName = "zero"
+    slippage_model: SlippageModelName = "none"
+    slippage_bps: NonNegativeFloat = 0.0
+    impact_bps: NonNegativeFloat = 0.0
+    cost_stress: PositiveFloat = 1.0
+    participation_cap: FiniteFloat = Field(1.0, gt=0.0, le=1.0)
+    delay_bars: int = Field(0, ge=0, le=20)
+    partial_fill_policy: PartialFillPolicy = "limit_to_participation"
+    short_leg_policy: ShortLegPolicy = "LONG_ONLY"
+    lot_size: int = Field(1, ge=1)
+    multiplier: PositiveFloat = 1.0
+    has_futures_chain: bool = False
+    include_analytics: bool = False
+
+
+class CapacityRequest(StrictModel):
+    dataset: str = Field(pattern="^[0-9a-f]{64}$")
+    symbol: str
+    strategy: Literal["MA crossover", "Channel breakout", "Channel reversal"] = "MA crossover"
+    adjusted: bool = False
+    mode: Literal["event", "vectorised"] = "vectorised"
+    params: Parameters = Field(default_factory=Parameters)
+    aum_levels: list[PositiveFloat] | None = None
+    cost_model: CostScheduleName = "india_delivery"
+    slippage_model: SlippageModelName = "sqrt_impact"
+    slippage_bps: NonNegativeFloat = 0.0
+    impact_bps: NonNegativeFloat = 25.0
+    participation_cap: FiniteFloat = Field(0.05, gt=0.0, le=1.0)
+    cost_stress: PositiveFloat = 1.0
 
 
 class SyntheticRequest(StrictModel):
@@ -326,16 +366,97 @@ def capabilities(dataset_id: str | None = Query(None)):
     return {"capabilities": compute_capability_matrix(meta, root=data.ROOT)}
 
 
-def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -> dict[str, Any]:
-    config = dict(
-        **req.model_dump(),
-        engine=VERSION,
-        costs="zero",
-        execution="next_open",
+@app.get("/api/cost-models")
+def cost_models():
+    return {
+        "schedules": [
+            {"id": name, **schedule}
+            for name, schedule in INDIA_SCHEDULES.items()
+        ]
+    }
+
+
+@app.post("/api/capacity")
+def capacity_endpoint(req: CapacityRequest):
+    with lock, data.database() as db:
+        meta_row = db.execute("SELECT meta FROM datasets WHERE id=?", [req.dataset]).fetchone()
+        if not meta_row:
+            raise HTTPException(404, "Dataset absent")
+        meta = json.loads(meta_row[0])
+        if req.adjusted and meta.get("has_unsupported_actions"):
+            raise ValueError(
+                "; ".join(meta.get("unsupported_action_reasons") or ["Unsupported corporate actions present"])
+            )
+        if req.adjusted and not meta.get("has_actions"):
+            raise ValueError("Map action columns on a raw dataset first")
+        parquet_file = Path(meta.get("parquet_path") or (data.ROOT / (req.dataset + ".parquet")))
+        if not parquet_file.exists():
+            parquet_file = data.ROOT / (req.dataset + ".parquet")
+        bars = pd.read_parquet(parquet_file, filters=[("symbol", "=", req.symbol)])
+        if bars.empty:
+            raise ValueError("Symbol absent from dataset")
+    report = analyze_capacity(
+        bars,
+        req.params,
+        aum_levels=req.aum_levels,
+        strategy=req.strategy,
+        mode=req.mode,
+        adjusted=req.adjusted,
+        cost_model=req.cost_model,
+        slippage_model=req.slippage_model,
+        slippage_bps=req.slippage_bps,
+        impact_bps=req.impact_bps,
+        participation_cap=req.participation_cap,
+        cost_stress=req.cost_stress,
     )
+    return {"dataset": req.dataset, "symbol": req.symbol, "synthetic": meta["synthetic"], **report}
+
+
+def _run_kwargs(req: RunRequest) -> dict[str, Any]:
+    if (
+        req.cost_model == "zero"
+        and req.slippage_model == "none"
+        and req.slippage_bps == 0.0
+        and req.impact_bps == 0.0
+        and req.cost_stress == 1.0
+        and req.participation_cap == 1.0
+        and req.delay_bars == 0
+        and req.partial_fill_policy == "limit_to_participation"
+        and req.short_leg_policy == "LONG_ONLY"
+        and req.lot_size == 1
+        and req.multiplier == 1.0
+        and not req.has_futures_chain
+        and not req.include_analytics
+    ):
+        return {}
+    return {
+        "cost_model": req.cost_model,
+        "slippage_model": req.slippage_model,
+        "slippage_bps": req.slippage_bps,
+        "impact_bps": req.impact_bps,
+        "cost_stress": req.cost_stress,
+        "participation_cap": req.participation_cap,
+        "delay_bars": req.delay_bars,
+        "partial_fill_policy": req.partial_fill_policy,
+        "short_leg_policy": req.short_leg_policy,
+        "lot_size": req.lot_size,
+        "multiplier": req.multiplier,
+        "has_futures_chain": req.has_futures_chain,
+        "include_detailed_metrics": req.include_analytics,
+    }
+
+
+def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -> dict[str, Any]:
+    config = {
+        **req.model_dump(),
+        "engine": VERSION,
+        "costs": INDIA_SCHEDULES[req.cost_model]["version"],
+        "execution": "next_open",
+    }
     key = data.digest(json.dumps(config, sort_keys=True).encode())
     attempt_id = uuid.uuid4().hex
     code_ver = current_code_version()
+    extra_kwargs = _run_kwargs(req)
 
     try:
         if cancel_event and cancel_event.is_set():
@@ -370,7 +491,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     raise InterruptedError("Cancelled during data load")
                 if req.symbol is not None:
                     result = run(
-                        bars, req.params, req.capital, req.mode, req.adjusted, req.strategy
+                        bars, req.params, req.capital, req.mode, req.adjusted, req.strategy, **extra_kwargs
                     )
                 else:
                     allocation = req.capital / bars.symbol.nunique()
@@ -391,6 +512,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                                 req.mode,
                                 req.adjusted,
                                 req.strategy,
+                                **extra_kwargs,
                             )
                             member.update(
                                 id=member_key,

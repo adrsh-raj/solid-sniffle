@@ -36,6 +36,12 @@ from .data_layer.calendar import (
     list_calendars,
     sync_nse_holiday_master,
 )
+from .data_layer.market_routes import (
+    load_auxiliary_optional_data,
+)
+from .data_layer.market_routes import (
+    router as market_router,
+)
 from .data_layer.reference import (
     compute_capability_matrix,
     get_linkage_graph,
@@ -165,6 +171,7 @@ async def lifespan(app):
 
 app = FastAPI(title="QuantDesk research workstation", version="0.2.0", lifespan=lifespan)
 app.include_router(upstox_router)
+app.include_router(market_router)
 
 
 @app.exception_handler(ValueError)
@@ -259,16 +266,18 @@ def list_all_strategies(
     position_mode: Annotated[ShortLegPolicy, Query()] = "LONG_ONLY",
 ):
     bars_sample = None
-    opt: dict[str, Any] = {}
+    meta: dict[str, Any] = {"synthetic": True}
+    sector_map: dict[str, str] = {}
     if dataset_id:
-        _, bars_sample, sector_map = _load_dataset_bars_and_sectors(dataset_id)
-        opt["sector_map"] = sector_map
-    with lock, data.database() as db:
-        opt["linkage_graph"] = get_linkage_graph(data.ROOT)
-        cap_rows = db.execute("SELECT dataset_key, status FROM dataset_capabilities").fetchall()
-        avail_keys = {r[0]: r[1] for r in cap_rows}
-        if avail_keys.get("fno_chain") == "AVAILABLE":
-            opt["has_futures_chain"] = True
+        meta, bars_sample, sector_map = _load_dataset_bars_and_sectors(
+            dataset_id, columns=["timestamp", "symbol", "oi", "sector"]
+        )
+    opt = load_auxiliary_optional_data(
+        bars_sample if bars_sample is not None else pd.DataFrame(),
+        is_synthetic=bool(meta.get("synthetic", True)),
+        base_sector_map=sector_map,
+        check_only=True,
+    )
     return {
         "strategies": list_strategies(bars_sample, opt, position_mode=position_mode),
         "baseline_strategies": ["MA crossover", "Channel breakout", "Channel reversal"],
@@ -285,12 +294,23 @@ def strategy_detail(strategy_id: str):
 def datasets(include_synthetic: bool = Query(False)):
     with lock, data.database() as db:
         if include_synthetic:
-            rows = db.execute("SELECT meta FROM datasets ORDER BY id").fetchall()
+            rows = db.execute("SELECT meta FROM datasets").fetchall()
         else:
             rows = db.execute(
-                "SELECT meta FROM datasets WHERE json_extract_string(meta, '$.synthetic') = 'false' ORDER BY id"
+                "SELECT meta FROM datasets WHERE json_extract_string(meta, '$.synthetic') = 'false'"
             ).fetchall()
-        return [json.loads(x[0]) for x in rows]
+    parsed = [json.loads(x[0]) for x in rows]
+    parsed.sort(
+        key=lambda m: (
+            not bool(m.get("synthetic")),
+            str(m.get("frequency") or "1d") == "1d",
+            len(m.get("symbols") or []),
+            int(m.get("rows") or 0),
+            str(m.get("id") or ""),
+        ),
+        reverse=True,
+    )
+    return parsed
 
 
 @app.get("/api/datasets/{key}/quality")
@@ -662,6 +682,8 @@ def _sanitize_json_numbers(value: Any) -> Any:
         return {str(k): _sanitize_json_numbers(v) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_sanitize_json_numbers(v) for v in value]
+    if hasattr(value, "isoformat") and callable(value.isoformat):
+        return value.isoformat()
     if isinstance(value, np.generic):
         value = value.item()
     if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
@@ -730,6 +752,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     )
                 if bars.empty:
                     raise ValueError("Symbol absent from dataset")
+                bars = bars.sort_values(["timestamp", "symbol"]).reset_index(drop=True)
                 if req.adjusted and not meta.get("has_actions"):
                     raise ValueError("Map action columns on a raw dataset first")
                 if cancel_event and cancel_event.is_set():
@@ -740,11 +763,12 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                 plugin_diag: dict[str, Any] = {}
                 if is_s_plugin:
                     plug = get_strategy_plugin(req.strategy)
-                    inst_rows = db.execute("SELECT symbol, sector FROM instruments").fetchall()
+                    aux_opt = load_auxiliary_optional_data(
+                        bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map={str(r[0]): str(r[1]) for r in db.execute("SELECT symbol, sector FROM instruments").fetchall() if r[1]}
+                    )
                     opt = {
-                        "sector_map": {str(r[0]): str(r[1]) for r in inst_rows if r[1]},
-                        "linkage_graph": get_linkage_graph(data.ROOT),
-                        "has_futures_chain": req.has_futures_chain,
+                        **aux_opt,
+                        "has_futures_chain": bool(req.has_futures_chain or aux_opt.get("has_futures_chain")),
                         **(req.optional_data or {}),
                     }
                     sig_res = plug.transform(
@@ -766,7 +790,8 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     )
                     is_overlay = sig_res["output_type"] == "overlay"
                     for sym_k, s_part in sf.groupby("symbol", sort=False):
-                        raw_sc = s_part["normalised_score"].astype(float)
+                        s_sorted = s_part.sort_values("timestamp")
+                        raw_sc = s_sorted["normalised_score"].astype(float)
                         if is_overlay:
                             tgt_vals = raw_sc.apply(lambda v: 1 if pd.notna(v) and v >= 0.5 else 0)
                         else:
@@ -793,6 +818,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                         for symbol, part in bars.groupby("symbol"):
                             if cancel_event and cancel_event.is_set():
                                 raise InterruptedError("Cancelled during basket replay")
+                            part_sorted = part.sort_values("timestamp").reset_index(drop=True)
                             member_config = dict(config, symbol=symbol, capital=allocation)
                             member_key = data.digest(
                                 json.dumps(member_config, sort_keys=True).encode()
@@ -801,7 +827,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                             if is_s_plugin:
                                 sym_kwargs["custom_targets"] = plugin_targets_by_sym[str(symbol)]
                             member = run(
-                                part.reset_index(drop=True),
+                                part_sorted,
                                 run_param_obj,
                                 allocation,
                                 req.mode,
@@ -818,6 +844,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                                 "INSERT INTO runs VALUES (?,?) ON CONFLICT DO NOTHING",
                                 [member_key, json.dumps(member, allow_nan=False)],
                             )
+                            _record_run_summary(db, member_key, member)
                             members.append(member)
                             details.append(
                                 dict(
@@ -851,6 +878,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                 cal_state = str(cal_qual.get("calendar_state") or "UNVERIFIED")
                 cal_ok = bool(cal_qual.get("calendar_verified_for_acceptance", False))
                 promotable_cost = bool(cost_attr.get("promotable_as_verified_net", False))
+                surv_warn = (meta.get("quality") or {}).get("survivorship_warning") or ""
                 badges: list[str] = [
                     "SYNTHETIC FIXTURE" if meta["synthetic"] else "HISTORICAL RESEARCH",
                 ]
@@ -858,6 +886,8 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     badges.append("ILLUSTRATIVE COSTS" if eff_cost_mode == "ILLUSTRATIVE" else f"COST MODE: {eff_cost_mode}")
                 if cal_state != "VERIFIED":
                     badges.append(f"CALENDAR: {cal_state}")
+                if surv_warn:
+                    badges.append("SURVIVORSHIP RISK")
                 result.update(
                     id=key,
                     config=config,
@@ -866,7 +896,8 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                         "calendar_state": cal_state,
                         "calendar_verified_for_acceptance": cal_ok,
                         "cost_mode": eff_cost_mode,
-                        "promotable_as_verified_net": promotable_cost and cal_ok and (not meta["synthetic"]),
+                        "promotable_as_verified_net": promotable_cost and cal_ok and (not meta["synthetic"]) and (not surv_warn),
+                        "survivorship_warning": surv_warn,
                         "badges": badges,
                     },
                 )
@@ -875,6 +906,7 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     "INSERT INTO runs VALUES (?,?) ON CONFLICT DO NOTHING",
                     [key, json.dumps(result, allow_nan=False)],
                 )
+                _record_run_summary(db, key, result)
         jobs.record_trial(
             attempt_id=attempt_id,
             config_id=key,
@@ -994,7 +1026,13 @@ class SignalCombineRequest(StrictModel):
     params: dict[str, Any] = Field(default_factory=dict)
 
 
-def _load_dataset_bars_and_sectors(dataset_id: str, symbol: str | None = None) -> tuple[dict[str, Any], pd.DataFrame, dict[str, str]]:
+def _load_dataset_bars_and_sectors(
+    dataset_id: str,
+    symbol: str | None = None,
+    columns: list[str] | None = None,
+) -> tuple[dict[str, Any], pd.DataFrame, dict[str, str]]:
+    import pyarrow.parquet as pq
+
     with lock, data.database() as db:
         meta_row = db.execute("SELECT meta FROM datasets WHERE id=?", [dataset_id]).fetchone()
         if not meta_row:
@@ -1003,8 +1041,13 @@ def _load_dataset_bars_and_sectors(dataset_id: str, symbol: str | None = None) -
         parquet_file = Path(meta.get("parquet_path") or (data.ROOT / (dataset_id + ".parquet")))
         if not parquet_file.exists():
             parquet_file = data.ROOT / (dataset_id + ".parquet")
+        use_cols = None
+        if columns is not None:
+            avail_names = set(pq.read_schema(parquet_file).names)
+            use_cols = [c for c in columns if c in avail_names] or None
         bars = pd.read_parquet(
             parquet_file,
+            columns=use_cols,
             filters=[("symbol", "=", symbol)] if symbol is not None else None,
         )
         if bars.empty:
@@ -1017,12 +1060,14 @@ def _load_dataset_bars_and_sectors(dataset_id: str, symbol: str | None = None) -
 @app.post("/api/research/diagnostics")
 def research_signal_diagnostics(req: SignalDiagnosticsRequest):
     meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
+    opt = load_auxiliary_optional_data(bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
     raw_sf = extract_strategy_signal_frame(
         bars,
         req.strategy,
         dataset_hash=meta["id"],
         params=req.params,
-        sector_map=sector_map,
+        sector_map=opt["sector_map"],
+        optional_data=opt,
     )
     proc_sf = apply_signal_pipeline(raw_sf, req.preprocessing)
     diag = compute_signal_diagnostics(
@@ -1045,12 +1090,13 @@ def research_signal_diagnostics(req: SignalDiagnosticsRequest):
 @app.post("/api/research/orthogonalise")
 def research_orthogonalise(req: OrthogonaliseRequest):
     meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    opt = load_auxiliary_optional_data(bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
     target_sf = extract_strategy_signal_frame(
-        bars, req.target_strategy, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+        bars, req.target_strategy, dataset_hash=meta["id"], params=req.params, sector_map=opt["sector_map"], optional_data=opt
     )
     factors = {
         f: extract_strategy_signal_frame(
-            bars, f, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+            bars, f, dataset_hash=meta["id"], params=req.params, sector_map=opt["sector_map"], optional_data=opt
         )
         for f in req.factor_strategies
     }
@@ -1070,9 +1116,10 @@ def research_orthogonalise(req: OrthogonaliseRequest):
 @app.post("/api/research/combine")
 def research_combine(req: SignalCombineRequest):
     meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset)
+    opt = load_auxiliary_optional_data(bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
     sigs = {
         s: extract_strategy_signal_frame(
-            bars, s, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+            bars, s, dataset_hash=meta["id"], params=req.params, sector_map=opt["sector_map"], optional_data=opt
         )
         for s in req.strategies
     }
@@ -1136,12 +1183,13 @@ def portfolio_optimize_endpoint(req: PortfolioOptimizeRequest):
     piv_c = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
     piv_v = bars.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
     syms = sorted(piv_c.columns.tolist())
-    rets = piv_c.pct_change().dropna(how="all").fillna(0.0).to_numpy(dtype=float)
+    rets = piv_c.pct_change(fill_method=None).dropna(how="all").fillna(0.0).to_numpy(dtype=float)
 
     sig_map = req.signals
     if sig_map is None:
+        opt = load_auxiliary_optional_data(bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
         sf = extract_strategy_signal_frame(
-            bars, req.strategy, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+            bars, req.strategy, dataset_hash=meta["id"], params=req.params, sector_map=opt["sector_map"], optional_data=opt
         )
         latest_ts = sf["timestamp"].max()
         last_sf = sf[sf["timestamp"] == latest_ts]
@@ -1217,7 +1265,7 @@ def risk_evaluate_endpoint(req: RiskEvaluateRequest):
     piv_c = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
     piv_v = bars.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
     syms = sorted(piv_c.columns.tolist())
-    rets_df = piv_c.pct_change().dropna(how="all").fillna(0.0)
+    rets_df = piv_c.pct_change(fill_method=None).dropna(how="all").fillna(0.0)
     adv_inr = {s: float((piv_c[s] * piv_v[s]).tail(20).mean()) for s in syms if not piv_v[s].dropna().empty}
     mkt_r = rets_df.mean(axis=1).to_numpy(dtype=float)
     var_m = float(np.var(mkt_r, ddof=1)) if len(mkt_r) > 2 else 1.0
@@ -1281,7 +1329,7 @@ def risk_layer_ablation_endpoint(req: RiskEvaluateRequest):
     piv_c = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
     piv_v = bars.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
     syms = sorted(piv_c.columns.tolist())
-    rets_df = piv_c.pct_change().dropna(how="all").fillna(0.0)
+    rets_df = piv_c.pct_change(fill_method=None).dropna(how="all").fillna(0.0)
     adv_inr = {s: float((piv_c[s] * piv_v[s]).tail(20).mean()) for s in syms if not piv_v[s].dropna().empty}
     mkt_r = rets_df.mean(axis=1).to_numpy(dtype=float)
     var_m = float(np.var(mkt_r, ddof=1)) if len(mkt_r) > 2 else 1.0
@@ -1374,23 +1422,25 @@ def _eval_strategy_slice_for_validation(
     params: dict[str, Any],
     *,
     sector_map: dict[str, str],
+    optional_data: dict[str, Any] | None = None,
     cost_model: str = "india_delivery",
     cost_stress: float = 1.0,
     delay_bars: int = 0,
     capital: float = 100000.0,
 ) -> dict[str, Any]:
+    bars_sorted = bars_slice.sort_values(["timestamp", "symbol"]).reset_index(drop=True)
     is_s_plugin = strategy_id.strip().upper() in STRATEGY_REGISTRY
     targets_by_sym: dict[str, pd.Series] = {}
     if is_s_plugin:
         plug = get_strategy_plugin(strategy_id)
-        opt = {"sector_map": sector_map, "linkage_graph": get_linkage_graph(data.ROOT)}
-        sig_res = plug.transform(bars_slice, params=params, optional_data=opt)
+        opt = optional_data if optional_data is not None else {"sector_map": sector_map, "linkage_graph": get_linkage_graph(data.ROOT)}
+        sig_res = plug.transform(bars_sorted, params=params, optional_data=opt)
         if not sig_res["available"]:
             raise ValueError(sig_res["data_status"])
         sf = sig_res["signals"]
         is_ov = sig_res["output_type"] == "overlay"
         for sym_k, s_part in sf.groupby("symbol", sort=False):
-            sc = s_part["normalised_score"].astype(float)
+            sc = s_part.sort_values("timestamp")["normalised_score"].astype(float)
             if is_ov:
                 tgt = sc.apply(lambda v: 1 if pd.notna(v) and v >= 0.5 else 0)
             else:
@@ -1399,13 +1449,13 @@ def _eval_strategy_slice_for_validation(
     run_param = Parameters() if is_s_plugin else Parameters(**(params or {}))
     run_strat = "MA crossover" if is_s_plugin else strategy_id
     members = []
-    n_syms = max(1, bars_slice["symbol"].nunique())
+    n_syms = max(1, bars_sorted["symbol"].nunique())
     alloc = capital / n_syms
-    for sym_k, part in bars_slice.groupby("symbol"):
+    for sym_k, part in bars_sorted.groupby("symbol"):
         kw: dict[str, Any] = {"cost_model": cost_model, "cost_stress": cost_stress, "delay_bars": delay_bars}
         if is_s_plugin:
             kw["custom_targets"] = targets_by_sym[str(sym_k)]
-        members.append(run(part.reset_index(drop=True), run_param, alloc, "vectorised", False, run_strat, **kw))
+        members.append(run(part.sort_values("timestamp").reset_index(drop=True), run_param, alloc, "vectorised", False, run_strat, **kw))
     return members[0] if len(members) == 1 else aggregate(members, capital)
 
 
@@ -1436,14 +1486,15 @@ def list_validation_reports(dataset_id: str | None = None):
 
 @app.post("/api/validation/walk-forward")
 def validation_walk_forward_endpoint(req: WalkForwardRequest):
-    _, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
     dev_bars, holdout_status = slice_excluding_holdout(
         req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
     )
+    opt = load_auxiliary_optional_data(dev_bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
     wf = walk_forward_validation(
         dev_bars,
         lambda sl, p: _eval_strategy_slice_for_validation(
-            sl, req.strategy, p, sector_map=sector_map, cost_model=req.cost_model
+            sl, req.strategy, p, sector_map=opt["sector_map"], optional_data=opt, cost_model=req.cost_model
         ),
         param_grid=req.param_grid,
         window_type=req.window_type,
@@ -1464,13 +1515,14 @@ def validation_walk_forward_endpoint(req: WalkForwardRequest):
 
 @app.post("/api/validation/stability")
 def validation_stability_endpoint(req: StabilityScanRequest):
-    _, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
+    meta, bars, sector_map = _load_dataset_bars_and_sectors(req.dataset, symbol=req.symbol)
     dev_bars, holdout_status = slice_excluding_holdout(
         req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
     )
+    opt = load_auxiliary_optional_data(dev_bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
     scan = parameter_stability_scan(
         lambda p: _eval_strategy_slice_for_validation(
-            dev_bars, req.strategy, p, sector_map=sector_map, cost_model=req.cost_model
+            dev_bars, req.strategy, p, sector_map=opt["sector_map"], optional_data=opt, cost_model=req.cost_model
         ),
         param_x_name=req.param_x,
         param_x_values=req.x_values,
@@ -1490,8 +1542,9 @@ def validation_cpcv_endpoint(req: CPCVRequest):
     dev_bars, holdout_status = slice_excluding_holdout(
         req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
     )
+    opt = load_auxiliary_optional_data(dev_bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
     sf = extract_strategy_signal_frame(
-        dev_bars, req.strategy, dataset_hash=meta["id"], params=req.params, sector_map=sector_map
+        dev_bars, req.strategy, dataset_hash=meta["id"], params=req.params, sector_map=opt["sector_map"], optional_data=opt
     )
     piv_c = dev_bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
     piv_o = dev_bars.pivot_table(index="timestamp", columns="symbol", values="open").sort_index()
@@ -1515,9 +1568,10 @@ def validation_run_endpoint(req: ValidationRunRequest):
     dev_bars, holdout_status = slice_excluding_holdout(
         req.dataset, bars, include_holdout=req.include_holdout, root=data.ROOT
     )
+    opt = load_auxiliary_optional_data(dev_bars, is_synthetic=bool(meta.get("synthetic", False)), base_sector_map=sector_map)
 
     base_res = _eval_strategy_slice_for_validation(
-        dev_bars, req.strategy, req.params, sector_map=sector_map, cost_model=req.cost_model, capital=req.capital
+        dev_bars, req.strategy, req.params, sector_map=opt["sector_map"], optional_data=opt, cost_model=req.cost_model, capital=req.capital
     )
     eq = np.asarray([float(x["equity"]) for x in base_res["ledger"]], dtype=float)
     rets = np.diff(eq) / eq[:-1] if len(eq) >= 2 else np.array([0.0])
@@ -1677,15 +1731,18 @@ class WorkspaceSaveRequest(StrictModel):
     notes: str = ""
 
 
-@app.get("/api/runs")
-def list_saved_runs():
-    with lock, data.database() as db:
-        rows = db.execute("SELECT id, result FROM runs ORDER BY id").fetchall()
-    summaries: list[dict[str, Any]] = []
-    for rid, r_json in rows:
+def _ensure_run_summaries(db: Any) -> None:
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS run_summaries (id VARCHAR PRIMARY KEY, is_member BOOLEAN, summary_json VARCHAR)"
+    )
+    missing = db.execute(
+        "SELECT r.id, r.result FROM runs r LEFT JOIN run_summaries s ON r.id = s.id WHERE s.id IS NULL"
+    ).fetchall()
+    for rid, r_json in missing:
         obj = json.loads(r_json)
         cfg = obj.get("config") or {}
-        summaries.append({
+        is_member = cfg.get("symbol") is not None
+        summary = {
             "id": rid,
             "strategy": cfg.get("strategy"),
             "symbol": cfg.get("symbol"),
@@ -1694,8 +1751,43 @@ def list_saved_runs():
             "synthetic": obj.get("synthetic", False),
             "metrics": obj.get("metrics") or {},
             "provenance": obj.get("provenance") or {},
-        })
-    return summaries
+        }
+        db.execute(
+            "INSERT OR IGNORE INTO run_summaries VALUES (?, ?, ?)",
+            [rid, is_member, json.dumps(summary, allow_nan=False)],
+        )
+
+
+def _record_run_summary(db: Any, rid: str, obj: dict[str, Any]) -> None:
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS run_summaries (id VARCHAR PRIMARY KEY, is_member BOOLEAN, summary_json VARCHAR)"
+    )
+    cfg = obj.get("config") or {}
+    is_member = cfg.get("symbol") is not None
+    summary = {
+        "id": rid,
+        "strategy": cfg.get("strategy"),
+        "symbol": cfg.get("symbol"),
+        "dataset": cfg.get("dataset"),
+        "cost_model": cfg.get("cost_model"),
+        "synthetic": obj.get("synthetic", False),
+        "metrics": obj.get("metrics") or {},
+        "provenance": obj.get("provenance") or {},
+    }
+    db.execute(
+        "INSERT OR REPLACE INTO run_summaries VALUES (?, ?, ?)",
+        [rid, is_member, json.dumps(summary, allow_nan=False)],
+    )
+
+
+@app.get("/api/runs")
+def list_saved_runs():
+    with lock, data.database() as db:
+        _ensure_run_summaries(db)
+        rows = db.execute(
+            "SELECT summary_json FROM run_summaries ORDER BY is_member ASC, id ASC"
+        ).fetchall()
+    return [json.loads(r[0]) for r in rows]
 
 
 @app.post("/api/comparison/compare")

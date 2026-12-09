@@ -57,8 +57,8 @@ class S14FuturesOIBuildup(StrategyPlugin):
         for s in syms:
             c = piv_c[s].astype(float)
             oi = piv_oi[s].astype(float)
-            rets = c.pct_change()
-            oi_chg = oi.pct_change()
+            rets = c.pct_change(fill_method=None)
+            oi_chg = oi.pct_change(fill_method=None)
             vol = rets.rolling(params.vol_window, min_periods=max(5, params.vol_window // 2)).std(ddof=1).clip(lower=1e-4)
             spot_s = spot_map.get(s)
 

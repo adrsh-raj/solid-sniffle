@@ -81,7 +81,7 @@ def extract_strategy_signal_frame(
         parts = []
         for sym, grp in df.groupby("symbol", sort=False):
             g = grp.reset_index(drop=True)
-            raw = g["close"].astype(float).pct_change(lb)
+            raw = g["close"].astype(float).pct_change(lb, fill_method=None)
             parts.append(pd.DataFrame({"timestamp": g["timestamp"], "symbol": sym, "raw_score": raw}))
         return build_signal_frame(
             pd.concat(parts, ignore_index=True),

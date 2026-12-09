@@ -61,7 +61,7 @@ class S15ExpiryEventCalendar(StrategyPlugin):
             ev_df["available_at"] = pd.to_datetime(ev_df["event_date"].astype(str) + "T09:00:00+05:30")
 
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        rets = piv.pct_change()
+        rets = piv.pct_change(fill_method=None)
         mkt_r = rets.mean(axis=1)
         dates = piv.index.to_list()
         date_only = [pd.Timestamp(d).date() for d in dates]

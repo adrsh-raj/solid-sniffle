@@ -7,6 +7,7 @@ from typing import Any, ClassVar
 import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
+from scipy.stats import rankdata
 
 from .base import StrategyPlugin, extract_sector_map
 
@@ -65,7 +66,7 @@ class S19TechnicalQualityMomentumLowVol(StrategyPlugin):
         vol_w = min(params.vol_window, max(15, n // 2))
         min_bars = max(skip_w + 15, qual_w, vol_w)
 
-        rets = piv.pct_change()
+        rets = piv.pct_change(fill_method=None)
         log_px = np.log(piv)
 
         # Check optional true fundamental data ONLY if explicitly PIT-verified
@@ -131,19 +132,15 @@ class S19TechnicalQualityMomentumLowVol(StrategyPlugin):
 
         for dt in dates:
             active_syms = [s for s in syms if (dt, s) in raw_metrics]
-            if len(active_syms) < 2:
+            n_act = len(active_syms)
+            if n_act < 2:
                 for s in syms:
                     scores[(dt, s)] = np.nan
                     reasons[(dt, s)] = ["warmup_tqml"]
                 continue
 
             mat = np.array([raw_metrics[(dt, s)] for s in active_syms], dtype=float)
-            # Standardize or rank each factor [0..1] centered around 0 -> [-0.5, +0.5]
-            ranked = np.zeros_like(mat)
-            for col_i in range(4):
-                col = mat[:, col_i]
-                rk = pd.Series(col).rank(method="average").to_numpy(dtype=float)
-                ranked[:, col_i] = (rk - 0.5) / len(col) - 0.5
+            ranked = (rankdata(mat[:, :4], method="average", axis=0) - 0.5) / n_act - 0.5
             comp = (
                 params.w_momentum * ranked[:, 0]
                 + params.w_trend_r2 * ranked[:, 1]
@@ -151,16 +148,19 @@ class S19TechnicalQualityMomentumLowVol(StrategyPlugin):
                 + params.w_low_downvol * ranked[:, 3]
             )
             if fund_pit_ok:
-                rk_f = pd.Series(mat[:, 4]).rank(method="average").to_numpy(dtype=float)
-                comp = 0.8 * comp + 0.2 * ((rk_f - 0.5) / len(active_syms) - 0.5)
+                rk_f = (rankdata(mat[:, 4], method="average") - 0.5) / n_act - 0.5
+                comp = 0.8 * comp + 0.2 * rk_f
 
-            sec_arr = [smap.get(s, "General") for s in active_syms]
-            df_dt = pd.DataFrame({"sym": active_syms, "sec": sec_arr, "comp": comp})
             if position_mode != "LONG_ONLY":
-                df_dt["comp"] = df_dt["comp"] - df_dt.groupby("sec")["comp"].transform("mean")
-            for row in df_dt.itertuples(index=False):
-                scores[(dt, row.sym)] = float(row.comp)
-                reasons[(dt, row.sym)] = [var_label, f"score:{row.comp:.3f}"]
+                sec_map_dt: dict[str, list[int]] = {}
+                for idx_s, s in enumerate(active_syms):
+                    sec_map_dt.setdefault(smap.get(s, "General"), []).append(idx_s)
+                for idxs in sec_map_dt.values():
+                    comp[idxs] -= float(np.mean(comp[idxs]))
+
+            for sym_s, c_val in zip(active_syms, comp.tolist()):
+                scores[(dt, sym_s)] = float(c_val)
+                reasons[(dt, sym_s)] = [var_label, f"score:{c_val:.3f}"]
             for s in syms:
                 if (dt, s) not in scores:
                     scores[(dt, s)] = np.nan

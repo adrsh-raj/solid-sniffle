@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { api, fmtInr, fmtNum } from "../api";
 import { Dataset } from "./DataFeeds";
 import { EChartBox } from "./EChartBox";
@@ -40,7 +40,7 @@ export function SignalLabPanel({
         {
           type: "bar",
           name: "Mean IC",
-          data: diag.decay_curve.map((x: any) => x.mean_ic ?? 0),
+          data: diag.decay_curve.map((x: any) => x.mean_ic ?? x.metric ?? 0),
           itemStyle: { color: "#fbbf24" },
         },
       ],
@@ -50,8 +50,13 @@ export function SignalLabPanel({
   const quantOption = useMemo(() => {
     if (!diag?.horizons) return null;
     const keys = Object.keys(diag.horizons);
-    const firstKey = keys.find((k) => diag.horizons[k]?.quantiles?.length) || keys[0];
-    const qs = diag.horizons[firstKey]?.quantiles;
+    const firstKey =
+      keys.find((k) => {
+        const q = diag.horizons[k]?.quantiles;
+        return Array.isArray(q) ? q.length > 0 : Boolean(q?.quantiles?.length);
+      }) || keys[0];
+    const rawQ = diag.horizons[firstKey]?.quantiles;
+    const qs = Array.isArray(rawQ) ? rawQ : rawQ?.quantiles || [];
     if (!qs?.length) return null;
     return {
       tooltip: { trigger: "axis" },
@@ -139,8 +144,8 @@ export function SignalLabPanel({
           <div className="stack-sm">
             <div className="kpi-strip">
               <div className="kpi-box"><small>MODE</small><b>{diag.mode?.toUpperCase()}</b></div>
-              <div className="kpi-box"><small>HALF-LIFE</small><b>{diag.alpha_half_life_days ? `${fmtNum(diag.alpha_half_life_days)}d` : "—"}</b></div>
-              <div className="kpi-box"><small>RECOMMENDED HOLD</small><b>{diag.recommended_holding_period ? `${diag.recommended_holding_period}d` : "—"}</b></div>
+              <div className="kpi-box"><small>HALF-LIFE</small><b>{(diag.alpha_half_life_sessions ?? diag.alpha_half_life_days) != null ? `${fmtNum(diag.alpha_half_life_sessions ?? diag.alpha_half_life_days)}d` : "—"}</b></div>
+              <div className="kpi-box"><small>RECOMMENDED HOLD</small><b>{(diag.recommended_holding_horizon ?? diag.recommended_holding_period) != null ? `${diag.recommended_holding_horizon ?? diag.recommended_holding_period}d` : "—"}</b></div>
               <div className="kpi-box"><small>COVERAGE</small><b>{fmtNum((diag.coverage?.coverage_ratio ?? 0) * 100)}%</b></div>
               {diag.fundamental_law && (
                 <div className="kpi-box" title="Fundamental Law check using eigenvalue effective breadth"><small>FUNDAMENTAL IR</small><b>{fmtNum(diag.fundamental_law.predicted_ir)} vs {fmtNum(diag.fundamental_law.realized_ir)}</b></div>
@@ -153,18 +158,21 @@ export function SignalLabPanel({
             <VirtualGrid
               title="IC Horizons Matrix"
               height={190}
-              rows={Object.entries(diag.horizons || {}).map(([h, d]: [string, any]) => ({
-                horizon: `${h}d`,
-                mean_ic: d.mean_ic,
-                icir: d.icir,
-                hac_t_stat: d.hac_t_stat,
-                hit_rate: d.ic_hit_rate,
-                spread_ls_gross: d.quantile_spread_gross,
-                spread_ls_net: d.quantile_spread_net,
-                monotonicity: d.monotonicity,
-                turnover: d.turnover,
-                breakeven_bps: d.breakeven_cost_bps,
-              }))}
+              rows={Object.entries(diag.horizons || {}).map(([h, d]: [string, any]) => {
+                const q = Array.isArray(d.quantiles) ? {} : (d.quantiles || {});
+                return {
+                  horizon: `${h}d`,
+                  mean_ic: d.mean_ic ?? d.ts_spearman_corr,
+                  icir: d.icir ?? d.ts_pearson_corr,
+                  hac_t_stat: d.hac_t_stat,
+                  hit_rate: d.ic_hit_rate ?? d.hit_rate,
+                  spread_ls_gross: d.quantile_spread_gross ?? q.gross_spread ?? d.long_short_spread,
+                  spread_ls_net: d.quantile_spread_net ?? q.net_spread,
+                  monotonicity: d.monotonicity ?? q.monotonicity,
+                  turnover: d.turnover ?? q.mean_turnover,
+                  breakeven_bps: d.breakeven_cost_bps ?? q.breakeven_cost_bps,
+                };
+              })}
             />
           </div>
         )}
@@ -519,12 +527,14 @@ export function ValidationPanel({
 
 export function RiskStressPanel({
   datasetId,
+  symbols = [],
   capital,
   riskRes,
   onRunRisk,
   busy,
 }: {
   datasetId: string;
+  symbols?: string[];
   capital: number;
   riskRes: any;
   onRunRisk: (weights: Record<string, number>, dd: number, mode: string) => Promise<void>;
@@ -532,7 +542,13 @@ export function RiskStressPanel({
 }) {
   const [ddInput, setDdInput] = useState(0.08);
   const [shortMode, setShortMode] = useState("LONG_ONLY");
-  const [sampleSym, setSampleSym] = useState("SYN_BANK_A");
+  const [sampleSym, setSampleSym] = useState(symbols[0] || "SYN_BANK_A");
+
+  useEffect(() => {
+    if (symbols.length && !symbols.includes(sampleSym)) {
+      setSampleSym(symbols[0]);
+    }
+  }, [datasetId, symbols]);
 
   const ablationOption = useMemo(() => {
     const ab = riskRes?.ablation;
@@ -564,7 +580,13 @@ export function RiskStressPanel({
               type="button"
               className="btn-primary"
               disabled={!datasetId || busy}
-              onClick={() => onRunRisk({ [sampleSym]: 0.45, SYN_IT_A: -0.25 }, ddInput, shortMode)}
+              onClick={() => {
+                const secondSym = symbols.find((s) => s !== sampleSym);
+                const weights: Record<string, number> = secondSym
+                  ? { [sampleSym]: 0.45, [secondSym]: -0.25 }
+                  : { [sampleSym]: 0.65 };
+                onRunRisk(weights, ddInput, shortMode);
+              }}
             >
               {busy ? "Evaluating..." : "Run Risk & Stress Check"}
             </button>
@@ -609,7 +631,31 @@ export function CompareCombinePanel({
   const [combRes, setCombRes] = useState<any>(null);
   const [busy, setBusy] = useState(false);
 
-  const ids = selectedIds.length >= 2 ? selectedIds : savedRuns.slice(0, 3).map((r) => r.id);
+  const defaultCompareGroup = useMemo(() => {
+    const byDs: Record<string, any[]> = {};
+    for (const r of savedRuns) {
+      if (r.synthetic) continue;
+      const k = String(r.dataset || "unknown");
+      (byDs[k] ||= []).push(r);
+    }
+    const groups = Object.values(byDs).filter((g) => g.length >= 2);
+    groups.sort((a, b) => b.length - a.length);
+    if (groups.length > 0) return groups[0].slice(0, 4);
+    return savedRuns.slice(0, 3);
+  }, [savedRuns]);
+
+  const ids = selectedIds.length >= 2 ? selectedIds : defaultCompareGroup.map((r) => r.id);
+  const chipRuns = useMemo(() => {
+    const seen = new Set<string>();
+    const out: any[] = [];
+    for (const r of [...defaultCompareGroup, ...savedRuns]) {
+      if (seen.has(r.id)) continue;
+      seen.add(r.id);
+      out.push(r);
+      if (out.length >= 12) break;
+    }
+    return out;
+  }, [defaultCompareGroup, savedRuns]);
 
   async function runCompare() {
     if (ids.length < 2) {
@@ -617,6 +663,7 @@ export function CompareCombinePanel({
       return;
     }
     setBusy(true);
+    onError("");
     try {
       const r = await api("comparison/compare", {
         method: "POST",
@@ -637,6 +684,7 @@ export function CompareCombinePanel({
       return;
     }
     setBusy(true);
+    onError("");
     try {
       const r = await api("comparison/combine", {
         method: "POST",
@@ -708,7 +756,7 @@ export function CompareCombinePanel({
           </div>
         </div>
         <div className="chip-row">
-          {savedRuns.slice(0, 12).map((r) => {
+          {chipRuns.map((r) => {
             const checked = ids.includes(r.id);
             return (
               <label key={r.id} className="chip-check">
@@ -953,48 +1001,295 @@ export function DataRegistryPanel({
   const [caps, setCaps] = useState<any[]>([]);
   const [cals, setCals] = useState<any[]>([]);
   const [fees, setFees] = useState<any[]>([]);
+  const [summary, setSummary] = useState<any>(null);
+  const [covData, setCovData] = useState<any>({ years: [], rows: [], total_instruments: 0 });
+  const [quarantine, setQuarantine] = useState<any[]>([]);
+  const [recon, setRecon] = useState<any[]>([]);
+  const [optSchemas, setOptSchemas] = useState<any[]>([]);
+  const [universes, setUniverses] = useState<string[]>([]);
+  const [sectorsList, setSectorsList] = useState<string[]>([]);
+
+  // Data Control Centre job controls
+  const [dlUniverse, setDlUniverse] = useState("NIFTY200");
+  const [dlTf, setDlTf] = useState("1d");
+  const [dlStart, setDlStart] = useState("2016-01-01");
+  const [dlEnd, setDlEnd] = useState("2026-12-08");
+  const [dlCustomSyms, setDlCustomSyms] = useState("");
+  const [dlJobs, setDlJobs] = useState<any[]>([]);
+  const [covTf, setCovTf] = useState("1d");
+  const [covUni, setCovUni] = useState("");
+  const [covSector, setCovSector] = useState("");
+  const [covIssue, setCovIssue] = useState("");
+  const [busy, setBusy] = useState(false);
 
   async function refreshRegistries() {
     try {
-      const [c, cl, fm] = await Promise.all([
+      const q = new URLSearchParams({ timeframe: covTf, limit: "300" });
+      if (covUni) q.set("universe_id", covUni);
+      if (covSector) q.set("sector", covSector);
+      if (covIssue) q.set("filter_issue", covIssue);
+      const [c, cl, fm, sm, cv, qr, rc, os, uv, jb] = await Promise.all([
         api<{ capabilities: any[] }>("capabilities"),
         api<{ calendars: any[] }>("calendars"),
         api<{ schedules: any[] }>("cost-models"),
+        api<any>("market/summary"),
+        api<any>(`market/coverage?${q.toString()}`),
+        api<{ items: any[] }>("market/quarantine?limit=100"),
+        api<{ items: any[] }>("market/reconciliation?limit=100"),
+        api<{ schemas: any[] }>("market/optional-schemas"),
+        api<{ universes: any[]; sectors: string[] }>("market/universes"),
+        api<{ jobs: any[] }>("data/jobs"),
       ]);
       setCaps(c.capabilities || []);
       setCals(cl.calendars || []);
       setFees(fm.schedules || []);
+      setSummary(sm);
+      setCovData(cv || { years: [], rows: [], total_instruments: 0 });
+      setQuarantine(qr.items || []);
+      setRecon(rc.items || []);
+      setOptSchemas(os.schemas || []);
+      setUniverses((uv.universes || []).map((u: any) => u.universe_id));
+      setSectorsList(uv.sectors || []);
+      setDlJobs(jb.jobs || []);
     } catch (e) {
       onError(String(e));
     }
   }
 
+  useEffect(() => {
+    refreshRegistries();
+  }, [covTf, covUni, covSector, covIssue]);
+
+  useEffect(() => {
+    const active = dlJobs.filter((j) => j.status === "queued" || j.status === "running");
+    if (!active.length) return;
+    const t = setInterval(async () => {
+      try {
+        const res = await api<{ jobs: any[] }>("data/jobs");
+        setDlJobs(res.jobs || []);
+        if (!(res.jobs || []).some((j) => j.status === "queued" || j.status === "running")) {
+          refreshRegistries();
+        }
+      } catch {
+        // ignore transient poll
+      }
+    }, 1000);
+    return () => clearInterval(t);
+  }, [dlJobs]);
+
+  async function startDownload() {
+    setBusy(true);
+    try {
+      const syms = dlUniverse === "CUSTOM" && dlCustomSyms.trim()
+        ? dlCustomSyms.split(/[,\s]+/).map((x) => x.trim().toUpperCase()).filter(Boolean)
+        : null;
+      await api("data/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          universe: dlUniverse,
+          timeframe: dlTf,
+          start_date: dlStart,
+          end_date: dlEnd,
+          symbols: syms,
+          background: true,
+        }),
+      });
+      await refreshRegistries();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function triggerIncremental() {
+    setBusy(true);
+    try {
+      await api("data/incremental-update", { method: "POST" });
+      await refreshRegistries();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function controlJob(jobId: string, action: "pause" | "resume" | "cancel" | "retry_failed") {
+    try {
+      await api(`data/jobs/${jobId}/control`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action }),
+      });
+      await refreshRegistries();
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  const latestJob = dlJobs[0] || null;
+  const pct = latestJob && latestJob.total_instruments > 0
+    ? Math.round(((latestJob.completed_instruments + latestJob.failed_instruments) / latestJob.total_instruments) * 100)
+    : 0;
+
   return (
     <div className="stack-md">
       <div className="panel-card">
         <div className="row-between">
-          <h2>Data Quality, Calendar Registry & Fee Schedules</h2>
-          <button type="button" className="btn-primary" onClick={refreshRegistries}>Load Registries</button>
+          <h2>Institutional Data Control Centre &amp; Provenance</h2>
+          <div className="row-gap">
+            <button type="button" disabled={busy} onClick={triggerIncremental}>Incremental Update</button>
+            <button type="button" className="btn-primary" onClick={refreshRegistries}>Load Registries</button>
+          </div>
         </div>
-        {activeDataset && (
-          <div className="kpi-strip">
-            <div className="kpi-box"><small>DATASET</small><b>{activeDataset.name}</b></div>
-            <div className="kpi-box"><small>ROWS / SYMBOLS</small><b>{activeDataset.rows} / {activeDataset.symbols.length}</b></div>
-            <div className="kpi-box"><small>CALENDAR STATE</small><b>{activeDataset.quality?.calendar_state || "UNVERIFIED"}</b></div>
-            <div className="kpi-box"><small>GAPS / DUPLICATES / OUTLIERS</small><b>{activeDataset.quality?.gaps ?? 0} / {activeDataset.quality?.duplicate_keys ?? 0} / {activeDataset.quality?.outliers ?? 0}</b></div>
+
+        {summary && (
+          <div className="kpi-strip" style={{ marginTop: 8 }}>
+            <div className="kpi-box"><small>INSTRUMENT MASTER</small><b>{fmtNum(summary.instrument_master_count, 0)}</b></div>
+            <div className="kpi-box"><small>TIMEFRAMES</small><b>{(summary.timeframes || []).map((t: any) => `${t.timeframe}:${t.instruments}`).join(" · ") || "—"}</b></div>
+            <div className="kpi-box"><small>DISK USAGE / FREE</small><b>{summary.disk_used_mb} MB / {summary.disk_free_gb} GB</b></div>
+            <div className="kpi-box"><small>VERIFIED CALENDARS</small><b>{(summary.calendars_registered || []).filter((c: any) => c.status === "VERIFIED").length} yrs</b></div>
+            <div className="kpi-box"><small>MACRO / FII / FO-OI / DELIV</small><b>{summary.auxiliary_counts?.macro_series ?? 0} / {summary.auxiliary_counts?.fii_dii_days ?? 0}d / {summary.auxiliary_counts?.fno_bhav_rows ?? 0} / {summary.auxiliary_counts?.delivery_rows ?? 0}</b></div>
+            <div className="kpi-box"><small>QUARANTINE / RECON</small><b>{summary.quarantined_anomalies ?? 0} / {Object.entries(summary.reconciliation_summary || {}).map(([k, v]) => `${k}:${v}`).join(",") || "0"}</b></div>
           </div>
         )}
-        <div className="grid-2" style={{ marginTop: 10 }}>
-          <VirtualGrid title="Dataset Capability Matrix" height={200} rows={caps} />
-          <VirtualGrid title="Versioned NSE Calendars" height={200} rows={cals} />
+
+        {activeDataset && (
+          <div className="kpi-strip" style={{ marginTop: 6 }}>
+            <div className="kpi-box"><small>ACTIVE SNAPSHOT</small><b>{activeDataset.name}</b></div>
+            <div className="kpi-box"><small>ROWS / SYMBOLS</small><b>{activeDataset.rows} / {activeDataset.symbols.length}</b></div>
+            <div className="kpi-box"><small>CALENDAR STATE</small><b>{activeDataset.quality?.calendar_state || "UNVERIFIED"}</b></div>
+            <div className="kpi-box"><small>GAPS / DUPS / OUTLIERS</small><b>{activeDataset.quality?.gaps ?? 0} / {activeDataset.quality?.duplicate_keys ?? 0} / {activeDataset.quality?.outliers ?? 0}</b></div>
+          </div>
+        )}
+      </div>
+
+      {/* Bulk Downloader & Job Control Panel */}
+      <div className="panel-card">
+        <div className="row-between">
+          <h3>Upstox V3 Primary Bulk Acquisition Engine</h3>
+          <div className="row-gap">
+            <button type="button" className="btn-primary" disabled={busy} onClick={startDownload}>
+              {busy ? "Starting..." : "Download Selection"}
+            </button>
+          </div>
         </div>
-        <div style={{ marginTop: 10 }}>
-          <VirtualGrid
-            title="Versioned Fee Schedules & Cost Modes"
-            height={170}
-            rows={fees}
-          />
+        <div className="grid-4" style={{ marginTop: 6 }}>
+          <label>
+            Universe / Scope
+            <select value={dlUniverse} onChange={(e) => setDlUniverse(e.target.value)}>
+              <option value="NIFTY200">NIFTY200 (200 stocks)</option>
+              <option value="NIFTY50">NIFTY50 (50 stocks)</option>
+              <option value="NIFTY100">NIFTY100 (100 stocks)</option>
+              <option value="NIFTY500">NIFTY500 (500 stocks)</option>
+              <option value="NIFTY200_WITH_SEED">NIFTY200 + Exited Seed</option>
+              <option value="INDICES_ALL">Benchmark &amp; Sector Indices + VIX</option>
+              <option value="INTRADAY_LIQUID">Intraday Liquid Leaders (13)</option>
+              <option value="ACTIVE_FUTURES">Active MCX/FX/NSE Futures</option>
+              <option value="CUSTOM">Custom Symbols</option>
+            </select>
+          </label>
+          <label>
+            Timeframe
+            <select value={dlTf} onChange={(e) => setDlTf(e.target.value)}>
+              <option value="1d">1d (Daily 2016–2026)</option>
+              <option value="1wk">1wk (Weekly)</option>
+              <option value="1h">1h (Hourly 2022+)</option>
+              <option value="15m">15m (Intraday 2022+)</option>
+              <option value="5m">5m (Intraday 2022+)</option>
+            </select>
+          </label>
+          <label>
+            Start Date
+            <input type="date" value={dlStart} onChange={(e) => setDlStart(e.target.value)} />
+          </label>
+          <label>
+            End Date
+            <input type="date" value={dlEnd} onChange={(e) => setDlEnd(e.target.value)} />
+          </label>
         </div>
+        {dlUniverse === "CUSTOM" && (
+          <label style={{ marginTop: 6 }}>
+            Custom Symbols (comma-separated, e.g. INFY,TCS,HDFCBANK)
+            <input value={dlCustomSyms} onChange={(e) => setDlCustomSyms(e.target.value)} />
+          </label>
+        )}
+
+        {latestJob && (
+          <div className="panel-card" style={{ marginTop: 8, background: "#070c11" }}>
+            <div className="row-between">
+              <small className="mono">
+                Job <strong>{latestJob.job_id}</strong> ({latestJob.universe} · {latestJob.timeframe}) · Status: <strong>{latestJob.status}</strong> · Current: {latestJob.current_instrument || "—"}
+              </small>
+              <div className="row-gap">
+                {latestJob.status === "running" && (
+                  <>
+                    <button type="button" className="btn-xs" onClick={() => controlJob(latestJob.job_id, "pause")}>Pause</button>
+                    <button type="button" className="btn-xs" onClick={() => controlJob(latestJob.job_id, "cancel")}>Cancel</button>
+                  </>
+                )}
+                {(latestJob.status === "paused" || latestJob.status === "paused_auth") && (
+                  <button type="button" className="btn-xs" onClick={() => controlJob(latestJob.job_id, "resume")}>Resume</button>
+                )}
+                {latestJob.failed_instruments > 0 && (
+                  <button type="button" className="btn-xs" onClick={() => controlJob(latestJob.job_id, "retry_failed")}>Retry Failed ({latestJob.failed_instruments})</button>
+                )}
+              </div>
+            </div>
+            <progress value={pct} max={100} style={{ width: "100%", height: 10, marginTop: 6 }} />
+            <div className="row-between" style={{ marginTop: 4 }}>
+              <small className="mono">
+                Completed: {latestJob.completed_instruments}/{latestJob.total_instruments} · Failed: {latestJob.failed_instruments} · Bars: {latestJob.total_bars} · Throughput: {latestJob.throughput_bars_sec} bars/s · ETA: {latestJob.eta_seconds}s · Last update: {String(latestJob.updated_at || "").slice(0, 19)}
+              </small>
+            </div>
+            {latestJob.error_summary && <div className="warn-banner" style={{ marginTop: 4 }}>{latestJob.error_summary}</div>}
+          </div>
+        )}
+      </div>
+
+      {/* Instrument x Year Coverage Matrix */}
+      <div className="panel-card">
+        <div className="row-between">
+          <h3>Central Market Coverage Matrix ({covData.total_instruments} instruments matched)</h3>
+          <div className="row-gap">
+            <select value={covTf} onChange={(e) => setCovTf(e.target.value)}>
+              {["1d", "1h", "15m", "5m"].map((tf) => <option key={tf} value={tf}>TF: {tf}</option>)}
+            </select>
+            <select value={covUni} onChange={(e) => setCovUni(e.target.value)}>
+              <option value="">All Universes</option>
+              {universes.map((u) => <option key={u} value={u}>{u}</option>)}
+            </select>
+            <select value={covSector} onChange={(e) => setCovSector(e.target.value)}>
+              <option value="">All Sectors</option>
+              {sectorsList.map((s) => <option key={s} value={s}>{s}</option>)}
+            </select>
+            <select value={covIssue} onChange={(e) => setCovIssue(e.target.value)}>
+              <option value="">All Health States</option>
+              <option value="missing_data">Missing Data</option>
+              <option value="stale_data">Stale Data</option>
+              <option value="unverified_actions">Unverified Actions</option>
+              <option value="incomplete_history">Incomplete History</option>
+              <option value="quarantined_dups">Quarantined Dups</option>
+            </select>
+          </div>
+        </div>
+        <VirtualGrid title="Instrument × Year Bar Counts" height={220} rows={covData.rows || []} />
+      </div>
+
+      <div className="grid-2">
+        <VirtualGrid title="Data Quarantine & Duplicate Audit Log" height={180} rows={quarantine} />
+        <VirtualGrid title="Cross-Source Close Price Reconciliation (Upstox vs NSE BhavCopy)" height={180} rows={recon} />
+      </div>
+
+      <div className="grid-2">
+        <VirtualGrid title="Dataset Capability Matrix" height={190} rows={caps} />
+        <VirtualGrid title="Versioned NSE Calendars (2016–2026)" height={190} rows={cals} />
+      </div>
+
+      <div className="grid-2">
+        <VirtualGrid title="Optional Auxiliary Datasets & Required Schemas" height={180} rows={optSchemas} />
+        <VirtualGrid title="Versioned Fee Schedules & Cost Modes" height={180} rows={fees} />
       </div>
     </div>
   );

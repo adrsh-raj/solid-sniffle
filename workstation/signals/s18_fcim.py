@@ -64,8 +64,8 @@ class S18FlowConditionedIndex(StrategyPlugin):
 
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
         mkt_c = piv.mean(axis=1)
-        mkt_r = mkt_c.pct_change()
-        mkt_mom = mkt_c.pct_change(params.mom_window)
+        mkt_r = mkt_c.pct_change(fill_method=None)
+        mkt_mom = mkt_c.pct_change(params.mom_window, fill_method=None)
         dates = piv.index.to_list()
 
         # Match ONLY flows strictly published at or before each decision close (15:30 IST)!

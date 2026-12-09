@@ -117,38 +117,45 @@ def apply_signal_pipeline(
     scores = out["normalised_score"].astype(float).copy()
     is_cross_section = int(out["symbol"].nunique()) >= min_cross_section
 
-    for step in steps:
-        if is_cross_section:
-            # Purely same-timestamp cross-sectional transforms: strictly zero future dependence
-            def _xform_group(idx: pd.Index, cur_step: PreprocessStep = step) -> None:
-                valid_idx = idx[out.loc[idx, "eligible"] & scores.loc[idx].notna()]
-                vals = scores.loc[valid_idx].to_numpy(dtype=float)
-                if len(vals) < 2:
-                    return
-                if cur_step == "winsorise":
+    if is_cross_section:
+        scores_arr = scores.to_numpy(dtype=float, copy=True)
+        elig_arr = out["eligible"].to_numpy(dtype=bool, copy=True)
+        sec_arr = out["sector"].to_numpy()
+        pos_groups = list(out.groupby("timestamp", sort=True).indices.values())
+        for step in steps:
+            if step not in ("winsorise", "z_score", "rank_normalise", "sector_neutralise"):
+                raise ValueError(f"Unknown preprocessing step: {step}")
+            for grp_pos in pos_groups:
+                mask = elig_arr[grp_pos] & np.isfinite(scores_arr[grp_pos])
+                vpos = grp_pos[mask]
+                if len(vpos) < 2:
+                    continue
+                vals = scores_arr[vpos]
+                if step == "winsorise":
                     lo, hi = np.quantile(vals, [winsor_limits[0], winsor_limits[1]])
-                    scores.loc[valid_idx] = np.clip(vals, lo, hi)
-                elif cur_step == "z_score":
+                    scores_arr[vpos] = np.clip(vals, lo, hi)
+                elif step == "z_score":
                     sd = float(np.std(vals, ddof=1))
                     if sd > 1e-12:
-                        scores.loc[valid_idx] = (vals - float(np.mean(vals))) / sd
+                        scores_arr[vpos] = (vals - float(np.mean(vals))) / sd
                     else:
-                        scores.loc[valid_idx] = np.nan
-                        out.loc[valid_idx, "eligible"] = False
-                elif cur_step == "rank_normalise":
+                        scores_arr[vpos] = np.nan
+                        elig_arr[vpos] = False
+                elif step == "rank_normalise":
                     ranks = rankdata(vals, method="average")
                     u = ranks / (len(ranks) + 1.0)
-                    scores.loc[valid_idx] = norm.ppf(np.clip(u, 1e-4, 1.0 - 1e-4))
-                elif cur_step == "sector_neutralise":
-                    sub = pd.DataFrame({"val": vals, "sector": out.loc[valid_idx, "sector"].values}, index=valid_idx)
-                    sub["val"] = sub["val"] - sub.groupby("sector")["val"].transform("mean")
-                    scores.loc[valid_idx] = sub["val"].to_numpy()
-                else:
-                    raise ValueError(f"Unknown preprocessing step: {cur_step}")
-
-            for grp_idx in out.groupby("timestamp", sort=True).groups.values():
-                _xform_group(grp_idx)
-        else:
+                    scores_arr[vpos] = norm.ppf(np.clip(u, 1e-4, 1.0 - 1e-4))
+                elif step == "sector_neutralise":
+                    secs = sec_arr[vpos]
+                    out_vals = vals.copy()
+                    for s_val in np.unique(secs):
+                        smask = secs == s_val
+                        out_vals[smask] = vals[smask] - float(np.mean(vals[smask]))
+                    scores_arr[vpos] = out_vals
+        scores = pd.Series(scores_arr, index=out.index)
+        out["eligible"] = pd.Series(elig_arr, index=out.index)
+    else:
+        for step in steps:
             # Time-series mode: causal expanding statistics up to current timestamp t only
             for grp_idx in out.groupby("symbol", sort=False).groups.values():
                 ordered_idx = out.loc[grp_idx].sort_values("timestamp").index
@@ -217,7 +224,7 @@ def compute_forward_returns(
             "timestamp": g["timestamp"],
             "symbol": sym,
             # Trailing realized 1d return at decision bar t (causal, for covariance/breadth)
-            "realized_ret_1d": g["close"].astype(float).pct_change(),
+            "realized_ret_1d": g["close"].astype(float).pct_change(fill_method=None),
         }
         # One-session return from t+1 open to t+1 close (used for per-period realized IR)
         row_dict["next_session_ret"] = g["close"].astype(float).shift(-1) / valid_entry - 1.0

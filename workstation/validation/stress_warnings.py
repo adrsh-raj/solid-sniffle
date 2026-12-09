@@ -64,7 +64,7 @@ def break_down_regimes(
         "equity": [float(r["equity"]) for r in ledger],
         "drawdown": [float(r.get("drawdown", 0.0)) for r in ledger],
     })
-    df["ret"] = df["equity"].pct_change().fillna(0.0)
+    df["ret"] = df["equity"].pct_change(fill_method=None).fillna(0.0)
     df["year"] = df["timestamp"].dt.year
 
     # Year by year

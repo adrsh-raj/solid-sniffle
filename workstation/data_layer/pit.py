@@ -110,11 +110,20 @@ def resolve_membership_as_of(
                 if iid not in seen_ids:
                     seen_ids.add(iid)
                     members.append(iv)
+        has_backfill = any(
+            "SURVIVORSHIP" in str(m.get("source", "")).upper()
+            or "BACKFILL" in str(m.get("source", "")).upper()
+            for m in members
+        )
         return {
             "decision_time": cutoff.isoformat(),
             "universe_id": universe_id,
-            "pit_verified": True,
-            "survivorship_warning": None,
+            "pit_verified": not has_backfill,
+            "survivorship_warning": (
+                "CURRENT-CONSTITUENT BACKFILL — SURVIVORSHIP BIAS PRESENT: Historical point-in-time additions/removals are unverified."
+                if has_backfill
+                else None
+            ),
             "members": sorted(members, key=lambda r: (str(r.get("symbol", "")), str(r["instrument_id"]))),
         }
 

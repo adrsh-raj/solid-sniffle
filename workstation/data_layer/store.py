@@ -295,6 +295,177 @@ _MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "005_market_data_infrastructure",
+        """
+        CREATE TABLE IF NOT EXISTS instrument_master(
+            internal_id VARCHAR PRIMARY KEY,
+            isin VARCHAR,
+            symbol VARCHAR,
+            company_name VARCHAR,
+            exchange VARCHAR,
+            segment VARCHAR,
+            instrument_type VARCHAR,
+            upstox_key VARCHAR,
+            sector VARCHAR,
+            industry VARCHAR,
+            sub_industry VARCHAR,
+            market_cap_bucket VARCHAR,
+            tick_size DOUBLE,
+            lot_size INTEGER,
+            expiry VARCHAR,
+            active BOOLEAN,
+            effective_from VARCHAR,
+            effective_to VARCHAR,
+            listing_date VARCHAR,
+            previous_symbols_json VARCHAR,
+            source_provenance VARCHAR,
+            master_version VARCHAR,
+            updated_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS universe_mappings(
+            universe_id VARCHAR PRIMARY KEY,
+            expected_count INTEGER,
+            mapped_count INTEGER,
+            unmapped_count INTEGER,
+            ambiguous_count INTEGER,
+            missing_history_count INTEGER,
+            report_json VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS market_bars_catalog(
+            instrument_id VARCHAR,
+            symbol VARCHAR,
+            exchange VARCHAR,
+            segment VARCHAR,
+            timeframe VARCHAR,
+            year INTEGER,
+            start_date VARCHAR,
+            end_date VARCHAR,
+            row_count INTEGER,
+            adjustment VARCHAR,
+            parquet_path VARCHAR,
+            content_hash VARCHAR,
+            source VARCHAR,
+            ingested_at VARCHAR,
+            PRIMARY KEY (instrument_id, timeframe, year)
+        );
+        CREATE TABLE IF NOT EXISTS data_quarantine(
+            quarantine_id VARCHAR PRIMARY KEY,
+            dataset_key VARCHAR,
+            instrument_id VARCHAR,
+            symbol VARCHAR,
+            timestamp VARCHAR,
+            timeframe VARCHAR,
+            issue_type VARCHAR,
+            raw_record_json VARCHAR,
+            resolution VARCHAR,
+            corrective_action VARCHAR,
+            source VARCHAR,
+            detected_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS data_reconciliation_log(
+            recon_id VARCHAR PRIMARY KEY,
+            recon_date VARCHAR,
+            symbol VARCHAR,
+            instrument_id VARCHAR,
+            primary_source VARCHAR,
+            primary_close DOUBLE,
+            reference_source VARCHAR,
+            reference_close DOUBLE,
+            abs_diff DOUBLE,
+            pct_diff DOUBLE,
+            status VARCHAR,
+            details_json VARCHAR,
+            checked_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS download_jobs(
+            job_id VARCHAR PRIMARY KEY,
+            universe VARCHAR,
+            timeframe VARCHAR,
+            provider VARCHAR,
+            start_date VARCHAR,
+            end_date VARCHAR,
+            status VARCHAR,
+            total_instruments INTEGER,
+            completed_instruments INTEGER,
+            failed_instruments INTEGER,
+            total_bars BIGINT,
+            bytes_written BIGINT,
+            current_instrument VARCHAR,
+            throughput_bars_sec DOUBLE,
+            eta_seconds DOUBLE,
+            error_summary VARCHAR,
+            config_json VARCHAR,
+            started_at VARCHAR,
+            updated_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS download_checkpoints(
+            job_id VARCHAR,
+            instrument_id VARCHAR,
+            symbol VARCHAR,
+            timeframe VARCHAR,
+            chunk_start VARCHAR,
+            chunk_end VARCHAR,
+            status VARCHAR,
+            bars INTEGER,
+            receipt_sha256 VARCHAR,
+            error VARCHAR,
+            attempts INTEGER,
+            updated_at VARCHAR,
+            PRIMARY KEY (job_id, instrument_id, timeframe, chunk_start, chunk_end)
+        );
+        CREATE TABLE IF NOT EXISTS macro_series(
+            series_id VARCHAR,
+            date VARCHAR,
+            value DOUBLE,
+            available_at VARCHAR,
+            source VARCHAR,
+            PRIMARY KEY (series_id, date)
+        );
+        CREATE TABLE IF NOT EXISTS fii_dii_flows(
+            date VARCHAR PRIMARY KEY,
+            fii_net_cr DOUBLE,
+            dii_net_cr DOUBLE,
+            fii_fut_idx_long DOUBLE,
+            fii_fut_idx_short DOUBLE,
+            fii_fut_stk_long DOUBLE,
+            fii_fut_stk_short DOUBLE,
+            available_at VARCHAR,
+            source VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS fno_bhav_oi(
+            date VARCHAR,
+            symbol VARCHAR,
+            instrument_type VARCHAR,
+            expiry VARCHAR,
+            open DOUBLE,
+            high DOUBLE,
+            low DOUBLE,
+            close DOUBLE,
+            settle_pr DOUBLE,
+            contracts DOUBLE,
+            oi DOUBLE,
+            chg_oi DOUBLE,
+            lot_size INTEGER,
+            spot_close DOUBLE,
+            available_at VARCHAR,
+            source VARCHAR,
+            PRIMARY KEY (date, symbol, instrument_type, expiry)
+        );
+        CREATE TABLE IF NOT EXISTS delivery_daily(
+            date VARCHAR,
+            symbol VARCHAR,
+            series VARCHAR,
+            ttl_trd_qty DOUBLE,
+            deliv_qty DOUBLE,
+            deliv_per DOUBLE,
+            available_at VARCHAR,
+            source VARCHAR,
+            PRIMARY KEY (date, symbol, series)
+        );
+        """,
+    ),
 ]
 
 

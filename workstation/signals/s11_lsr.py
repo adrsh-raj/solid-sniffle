@@ -65,7 +65,7 @@ class S11LiquidityShockReversal(StrategyPlugin):
             if has_delivery
             else None
         )
-        rets = piv_c.pct_change()
+        rets = piv_c.pct_change(fill_method=None)
         mkt_r = rets.mean(axis=1)
         dates = piv_c.index.to_list()
         n = len(dates)

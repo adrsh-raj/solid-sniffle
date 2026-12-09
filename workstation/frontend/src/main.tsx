@@ -27,17 +27,27 @@ type StrategyCatalogItem = {
   output_type: string;
   available: boolean;
   data_status: string;
+  readiness_state?: string;
+  status_reason?: string;
+  required_history_bars?: number;
+  observed_max_bars?: number;
+  observed_instruments?: number;
+  recommended_scopes?: string[];
   search_space?: Record<string, any>;
 };
 
 type TerminalStore = {
   activeRun: any | null;
-  setActiveRun: (r: any) => void;
+  activeRunSignature: string | null;
+  setActiveRun: (r: any, signature?: string | null) => void;
+  clearActiveRun: () => void;
 };
 
 const useTerminalStore = create<TerminalStore>((set) => ({
   activeRun: null,
-  setActiveRun: (activeRun) => set({ activeRun }),
+  activeRunSignature: null,
+  setActiveRun: (activeRun, activeRunSignature = null) => set({ activeRun, activeRunSignature }),
+  clearActiveRun: () => set({ activeRun: null, activeRunSignature: null }),
 }));
 
 const TABS = [
@@ -71,7 +81,7 @@ const COMMAND_HINTS = [
 ];
 
 function TerminalApp() {
-  const { activeRun, setActiveRun } = useTerminalStore();
+  const { activeRun, activeRunSignature, setActiveRun, clearActiveRun } = useTerminalStore();
 
   // Workspace datasets, strategies & runs
   const [datasets, setDatasets] = useState<Dataset[]>([]);
@@ -80,10 +90,19 @@ function TerminalApp() {
   const [strategies, setStrategies] = useState<StrategyCatalogItem[]>([]);
   const [baselines, setBaselines] = useState<string[]>(["MA crossover", "Channel breakout", "Channel reversal"]);
   const [taxonomy, setTaxonomy] = useState<{ sector: string; industries: string[] }[]>([]);
+  const [marketSectors, setMarketSectors] = useState<string[]>([]);
+  const [marketIndustries, setMarketIndustries] = useState<string[]>([]);
   const [savedRuns, setSavedRuns] = useState<any[]>([]);
 
-  // Explorer selection state
+  // Explorer selection & Catalog-Backed Scope Builder state
   const [scopeType, setScopeType] = useState("ALL_DATASET");
+  const [scopeSector, setScopeSector] = useState("IT");
+  const [scopeIndustry, setScopeIndustry] = useState("");
+  const [customBasketText, setCustomBasketText] = useState("INFY,TCS,HDFCBANK,ICICIBANK");
+  const [scopeTimeframe, setScopeTimeframe] = useState("1d");
+  const [scopeStart, setScopeStart] = useState("2016-01-01");
+  const [scopeEnd, setScopeEnd] = useState("2026-12-08");
+  const [assemblyInfo, setAssemblyInfo] = useState<any>(null);
   const [symSearch, setSymSearch] = useState("");
   const [selectedSymbol, setSelectedSymbol] = useState("");
   const [selectedStrategies, setSelectedStrategies] = useState<string[]>(["MA crossover"]);
@@ -146,19 +165,46 @@ function TerminalApp() {
     () => strategies.find((s) => s.strategy_id === primaryStrategy),
     [strategies, primaryStrategy],
   );
+  const currentConfigSignature = useMemo(
+    () =>
+      JSON.stringify({
+        dataset: datasetId,
+        symbol: selectedSymbol || "",
+        strategy: primaryStrategy,
+        execMode,
+        costModel,
+        costMode,
+        shortPolicy,
+        adjusted,
+        respectHoldout,
+        params: primaryStrategy.startsWith("S") ? customParamsJson : `${fast}:${slow}`,
+      }),
+    [datasetId, selectedSymbol, primaryStrategy, execMode, costModel, costMode, shortPolicy, adjusted, respectHoldout, customParamsJson, fast, slow],
+  );
+  const isResultStale = Boolean(
+    activeRun && (
+      activeRunSignature
+        ? activeRunSignature !== currentConfigSignature
+        : (activeRun.config?.strategy !== primaryStrategy || activeRun.config?.dataset !== datasetId || (activeRun.config?.symbol || "") !== selectedSymbol)
+    ),
+  );
 
   async function refreshInitial() {
     try {
-      const [dsRes, taxRes, trRes, runsRes, jRes, wsRes] = await Promise.all([
+      const [dsRes, taxRes, trRes, runsRes, jRes, wsRes, muRes] = await Promise.all([
         api<Dataset[]>(`datasets?include_synthetic=${includeSynthList}`),
         api<{ sectors: { sector: string; industries: string[] }[] }>("taxonomy"),
         api<any>("trials"),
         api<any[]>("runs"),
         api<any[]>("ic/journal"),
         api<any[]>("workspaces"),
+        api<{ sectors: string[]; industries: string[] }>("market/universes").catch(() => ({ sectors: [], industries: [] })),
       ]);
       setDatasets(Array.isArray(dsRes) ? dsRes : []);
       setTaxonomy(Array.isArray(taxRes?.sectors) ? taxRes.sectors : []);
+      setMarketSectors(Array.isArray(muRes?.sectors) ? muRes.sectors : []);
+      setMarketIndustries(Array.isArray(muRes?.industries) ? muRes.industries : []);
+      if (!scopeIndustry && muRes?.industries?.length) setScopeIndustry(muRes.industries[0]);
       setTrialLog(trRes || { total_attempts: 0, effective_distinct_configs: 0, items: [] });
       setSavedRuns(Array.isArray(runsRes) ? runsRes : []);
       setJournal(Array.isArray(jRes) ? jRes : []);
@@ -264,8 +310,9 @@ function TerminalApp() {
     return { fast, slow };
   }
 
-  async function executeBacktest(stratOverride?: string, symOverride?: string) {
-    if (!datasetId) {
+  async function executeBacktest(stratOverride?: string, symOverride?: string, dsOverride?: string) {
+    const effDs = dsOverride || datasetId;
+    if (!effDs) {
       setErrorMsg("Select or load a dataset first.");
       return;
     }
@@ -275,7 +322,7 @@ function TerminalApp() {
       const st = stratOverride || primaryStrategy;
       const pObj = st === primaryStrategy ? parsedParams() : st.startsWith("S") ? {} : { fast, slow };
       const body = {
-        dataset: datasetId,
+        dataset: effDs,
         symbol: symOverride !== undefined ? symOverride || null : selectedSymbol || null,
         strategy: st,
         adjusted,
@@ -296,7 +343,19 @@ function TerminalApp() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      setActiveRun(res);
+      const sigForRes = JSON.stringify({
+        dataset: body.dataset,
+        symbol: body.symbol || "",
+        strategy: body.strategy,
+        execMode: body.mode,
+        costModel: body.cost_model,
+        costMode: body.cost_mode,
+        shortPolicy: body.short_leg_policy,
+        adjusted: body.adjusted,
+        respectHoldout: body.respect_holdout,
+        params: body.strategy.startsWith("S") ? (st === primaryStrategy ? customParamsJson : "{}") : `${fast}:${slow}`,
+      });
+      setActiveRun(res, sigForRes);
       setFocusBar(null);
       setChartView(res.members ? "Equity" : "Price");
       setActiveTab("backtest");
@@ -465,7 +524,35 @@ function TerminalApp() {
       if (verb === "BT") {
         const strat = arg1.toUpperCase() === "MA" ? "MA crossover" : arg1 || primaryStrategy;
         setPrimaryStrategy(strat);
-        await executeBacktest(strat, arg2 || undefined);
+        let symOvr: string | undefined = undefined;
+        let dsOvr: string | undefined = undefined;
+        if (arg2) {
+          const upper = arg2.toUpperCase();
+          const norm = upper === "NIFTY200" ? "NIFTY_200" : upper;
+          const dsSym = (activeDs?.symbols || []).find((s) => s.toUpperCase() === upper);
+          if (dsSym) {
+            symOvr = dsSym;
+            setSelectedSymbol(dsSym);
+          } else {
+            const matchedDs = datasets.find(
+              (d) =>
+                d.name.toUpperCase().includes(norm) ||
+                d.name.toUpperCase().includes(upper) ||
+                (d.symbols || []).includes(upper),
+            );
+            if (matchedDs) {
+              dsOvr = matchedDs.id;
+              setDatasetId(matchedDs.id);
+              const singleSym = (matchedDs.symbols || []).length === 1 ? "" : (matchedDs.symbols || []).includes(upper) ? upper : "";
+              symOvr = singleSym;
+              setSelectedSymbol(singleSym);
+            } else {
+              symOvr = arg2;
+              setSelectedSymbol(arg2);
+            }
+          }
+        }
+        await executeBacktest(strat, symOvr, dsOvr);
       } else if (verb === "IC") {
         const strat = arg1 || primaryStrategy;
         setPrimaryStrategy(strat);
@@ -595,6 +682,48 @@ function TerminalApp() {
       ],
     };
   }, [activeRun, chartView, eqLogScale]);
+
+  async function assembleScopeAction(overrideScope?: string) {
+    const sc = overrideScope || scopeType;
+    if (sc === "ALL_DATASET") return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const syms =
+        sc === "SINGLE"
+          ? [selectedSymbol || "INFY"]
+          : sc === "CUSTOM_BASKET" || sc === "BUSINESS_GROUP"
+            ? customBasketText.split(/[,\s]+/).map((s) => s.trim().toUpperCase()).filter(Boolean)
+            : sc === "INDEX" && selectedSymbol
+              ? [selectedSymbol]
+              : undefined;
+      const body = {
+        scope_type: sc,
+        timeframe: scopeTimeframe,
+        start_date: scopeStart,
+        end_date: scopeEnd,
+        symbols: syms,
+        sectors: sc === "SECTOR" ? [scopeSector] : undefined,
+        industries: sc === "INDUSTRY" && scopeIndustry ? [scopeIndustry] : undefined,
+        warmup_bars: activeStratMeta?.required_history_bars || 0,
+      };
+      const res = await api<any>("market/assemble", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      setAssemblyInfo(res);
+      const dsList = await api<Dataset[]>(`datasets?include_synthetic=${includeSynthList}`);
+      setDatasets(Array.isArray(dsList) ? dsList : []);
+      if (res?.dataset) {
+        selectDataset(res.dataset);
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   function exportSelfContainedRunHtml() {
     if (!activeRun) return;
@@ -740,7 +869,7 @@ function TerminalApp() {
             type="button"
             aria-selected={activeTab === t.id}
             aria-pressed={activeTab === t.id}
-            onClick={() => setActiveTab(t.id)}
+            onClick={() => { setErrorMsg(""); setActiveTab(t.id); }}
           >
             {t.label}
           </button>
@@ -809,18 +938,87 @@ function TerminalApp() {
                 <select value={scopeType} onChange={(e) => setScopeType(e.target.value)}>
                   <option value="ALL_DATASET">Entire Loaded Dataset</option>
                   <option value="SINGLE">Individual Stock</option>
+                  <option value="CUSTOM_BASKET">Custom Basket / Multi-Stock</option>
                   <option value="SECTOR">Sector</option>
                   <option value="INDUSTRY">Industry</option>
-                  <option value="CUSTOM_BASKET">Custom Basket</option>
-                  <option value="NIFTY_50">Nifty 50 (PIT Warning)</option>
-                  <option value="NIFTY_100">Nifty 100 (PIT Warning)</option>
-                  <option value="NIFTY_200">Nifty 200 (PIT Warning)</option>
-                  <option value="NIFTY_500">Nifty 500 (PIT Warning)</option>
+                  <option value="BUSINESS_GROUP">Business Group</option>
+                  <option value="NIFTY_50">Nifty 50 (Backfill PIT Warn)</option>
+                  <option value="NIFTY_100">Nifty 100 (Backfill PIT Warn)</option>
+                  <option value="NIFTY_200">Nifty 200 (Backfill PIT Warn)</option>
+                  <option value="NIFTY_500">Nifty 500 (Backfill PIT Warn)</option>
                   <option value="INDEX">Index</option>
                   <option value="COMMODITY">Commodity</option>
                   <option value="CURRENCY">Currency</option>
+                  <option value="CROSS_ASSET">Cross-Asset Panel</option>
                 </select>
               </label>
+              {scopeType !== "ALL_DATASET" && (
+                <div className="panel-card" style={{ padding: 6, marginTop: 4 }}>
+                  {scopeType === "SECTOR" && (
+                    <label>
+                      Sector
+                      <select value={scopeSector} onChange={(e) => setScopeSector(e.target.value)}>
+                        {(marketSectors.length ? marketSectors : taxonomy.map((t) => t.sector)).map((s) => (
+                          <option key={s} value={s}>{s}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {scopeType === "INDUSTRY" && (
+                    <label>
+                      Industry
+                      <select value={scopeIndustry} onChange={(e) => setScopeIndustry(e.target.value)}>
+                        {marketIndustries.map((ind) => (
+                          <option key={ind} value={ind}>{ind}</option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                  {(scopeType === "CUSTOM_BASKET" || scopeType === "BUSINESS_GROUP" || scopeType === "SINGLE") && (
+                    <label>
+                      {scopeType === "SINGLE" ? "Stock Symbol" : "Symbols (comma-separated)"}
+                      <input
+                        value={scopeType === "SINGLE" ? (selectedSymbol || "INFY") : customBasketText}
+                        onChange={(e) =>
+                          scopeType === "SINGLE"
+                            ? setSelectedSymbol(e.target.value.toUpperCase())
+                            : setCustomBasketText(e.target.value.toUpperCase())
+                        }
+                      />
+                    </label>
+                  )}
+                  <div className="grid-2">
+                    <label>
+                      Timeframe
+                      <select value={scopeTimeframe} onChange={(e) => setScopeTimeframe(e.target.value)}>
+                        <option value="1d">1d</option>
+                        <option value="1h">1h</option>
+                        <option value="15m">15m</option>
+                        <option value="5m">5m</option>
+                        <option value="1wk">1wk</option>
+                      </select>
+                    </label>
+                    <label>
+                      From
+                      <input type="date" value={scopeStart} onChange={(e) => setScopeStart(e.target.value)} />
+                    </label>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    style={{ width: "100%", marginTop: 4 }}
+                    disabled={busy}
+                    onClick={() => assembleScopeAction()}
+                  >
+                    {busy ? "Assembling..." : "Assemble Scope from Market Store"}
+                  </button>
+                  {assemblyInfo && (
+                    <small style={{ display: "block", marginTop: 4, color: "#94a3b8" }}>
+                      Selected: {assemblyInfo.selected_instrument_count} · Eligible: {assemblyInfo.eligible_instrument_count} · Excluded: {(assemblyInfo.excluded_instruments || []).length} · Common Dates: {assemblyInfo.common_date_count} · {assemblyInfo.estimated_rows} bars ({assemblyInfo.estimated_memory_mb} MB)
+                    </small>
+                  )}
+                </div>
+              )}
               {indexScopeSelected && (
                 <div className="warn-banner">Historical constituent membership intervals required for unbiased index backtesting (SURVIVORSHIP RISK).</div>
               )}
@@ -871,7 +1069,7 @@ function TerminalApp() {
                   </div>
                 ))}
                 {strategies.map((s) => (
-                  <div key={s.strategy_id} className="strategy-item" title={s.hypothesis}>
+                  <div key={s.strategy_id} className="strategy-item" title={s.status_reason || s.hypothesis}>
                     <label className="inline-check">
                       <input
                         type="checkbox"
@@ -892,7 +1090,7 @@ function TerminalApp() {
                       </span>
                     </label>
                     <span className={s.available ? "ok-txt" : "bad-txt"} style={{ fontSize: 10 }}>
-                      {s.available ? s.output_type.toUpperCase() : "NEEDS DATA"}
+                      {s.available ? s.output_type.toUpperCase() : (s.readiness_state === "INSUFFICIENT_HISTORY" ? "SHORT HIST" : s.readiness_state === "INSUFFICIENT_INSTRUMENTS" ? "NEED BASKET" : "NEEDS DATA")}
                     </span>
                   </div>
                 ))}
@@ -910,23 +1108,55 @@ function TerminalApp() {
           <div className="center-scroll">
             {activeTab === "backtest" && (
               <div className="stack-md">
-                {activeStratMeta && (
+                {activeStratMeta ? (
                   <div className="panel-card">
                     <div className="row-between">
-                      <strong>{activeStratMeta.strategy_id} — {activeStratMeta.name} (v{activeStratMeta.version})</strong>
-                      <span className={activeStratMeta.available ? "ok-txt" : "bad-txt"}>{activeStratMeta.data_status}</span>
+                      <strong>SELECTED STRATEGY: {activeStratMeta.strategy_id} — {activeStratMeta.name} (v{activeStratMeta.version})</strong>
+                      <div className="row-gap">
+                        <span className={activeStratMeta.available ? "ok-txt" : "bad-txt"}>
+                          {activeStratMeta.readiness_state || activeStratMeta.data_status}
+                        </span>
+                        {!activeStratMeta.available && (
+                          <button type="button" className="btn-xs" onClick={() => { setScopeType("NIFTY_200"); assembleScopeAction("NIFTY_200"); }}>
+                            Assemble NIFTY_200 (1d)
+                          </button>
+                        )}
+                      </div>
                     </div>
                     <small style={{ display: "block", marginTop: 3 }}>
-                      Hypothesis: {activeStratMeta.hypothesis} | Formula: {activeStratMeta.formulas}
+                      Requirement: {activeStratMeta.status_reason || activeStratMeta.data_status} | Hypothesis: {activeStratMeta.hypothesis}
                     </small>
+                  </div>
+                ) : (
+                  <div className="panel-card">
+                    <div className="row-between">
+                      <strong>SELECTED STRATEGY: {primaryStrategy}</strong>
+                      <span className="ok-txt">READY ({activeDs ? `${activeDs.symbols.length} syms` : "pending dataset"})</span>
+                    </div>
+                  </div>
+                )}
+
+                {isResultStale && activeRun && (
+                  <div className="warn-banner" data-testid="stale-run-banner">
+                    <div className="row-between">
+                      <span>
+                        <strong>STALE / PREVIOUS RUN RESULT:</strong> Displaying <strong>{activeRun.config?.strategy}</strong> ({activeRun.id?.slice(0, 8)} · {activeRun.config?.symbol ?? "Basket"}) — differs from current selection (<strong>{primaryStrategy}</strong> / {selectedSymbol || activeDs?.name || "dataset"}).
+                      </span>
+                      <div className="row-gap">
+                        <button type="button" className="btn-xs" onClick={() => clearActiveRun()}>Clear Stale Result</button>
+                        <button type="button" className="btn-xs btn-primary" disabled={!datasetId || busy} onClick={() => executeBacktest()}>
+                          Run {primaryStrategy}
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
 
                 {!activeRun ? (
                   <div className="panel-card">
-                    <h1>Backtest Workspace</h1>
+                    <h1>Backtest Workspace · {primaryStrategy}</h1>
                     <p className="empty-state">
-                      Select a dataset (or click "Generate Synthetic Sample") and click Run Backtest (or press Ctrl+K and type <code>BT S03</code>).
+                      Selected: <strong>{primaryStrategy}</strong> on <strong>{activeDs?.name || "no dataset selected"}</strong>. Click Run Backtest (or press Ctrl+K and type <code>BT S03</code>).
                     </p>
                   </div>
                 ) : (
@@ -935,9 +1165,12 @@ function TerminalApp() {
                       <div className="row-between">
                         <div>
                           <h2>
+                            {isResultStale ? "PREVIOUS RUN · " : "DISPLAYED RESULT · "}
                             {activeRun.config.symbol ?? `Basket (${activeRun.members?.length || 0} instruments)`} / {activeRun.config.strategy}
                           </h2>
-                          <small>Run {activeRun.id.slice(0, 12)} · Mode: {activeRun.config.mode} · Execution: Next-Bar Open</small>
+                          <small>
+                            Run {activeRun.id.slice(0, 12)} · Dataset {String(activeRun.config.dataset || "").slice(0, 10)} · Mode: {activeRun.config.mode} · Params: {JSON.stringify(activeRun.config.params || {})}
+                          </small>
                         </div>
                         <div className="row-gap">
                           <a className="btn-link" href={`/api/runs/${activeRun.id}`} download={`quantdesk_run_${activeRun.id.slice(0, 8)}.json`}>
@@ -1056,6 +1289,7 @@ function TerminalApp() {
             {activeTab === "risk" && (
               <RiskStressPanel
                 datasetId={datasetId}
+                symbols={activeDs?.symbols || []}
                 capital={capital}
                 riskRes={riskRes}
                 onRunRisk={runRiskCheck}

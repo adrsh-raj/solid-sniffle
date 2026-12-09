@@ -50,7 +50,7 @@ class S08BreadthThrustOverlay(StrategyPlugin):
     ) -> tuple[pd.DataFrame, dict[str, Any]]:
         del optional_data, position_mode
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        rets = piv.pct_change()
+        rets = piv.pct_change(fill_method=None)
         adv_ratio = (rets > 0).sum(axis=1) / piv.notna().sum(axis=1).replace(0, np.nan)
         adv_ema = adv_ratio.ewm(span=10, adjust=False).mean()
 
@@ -118,4 +118,6 @@ class S08BreadthThrustOverlay(StrategyPlugin):
         out["raw_score"] = out["target_exposure"]
         out["eligible"] = out["target_exposure"].notna()
         out["reason_codes"] = [[str(r)] for r in out["reason"].tolist()]
-        return out, {"series": rows}
+        return out, {
+            "series": [{**r, "timestamp": str(r["timestamp"])} for r in rows],
+        }

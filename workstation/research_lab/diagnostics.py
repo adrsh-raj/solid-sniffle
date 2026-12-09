@@ -7,9 +7,24 @@ from typing import Any
 import numpy as np
 import pandas as pd
 import statsmodels.api as sm
-from scipy.stats import spearmanr
+from scipy.stats import rankdata, spearmanr
 
 from .signals import ForwardReturnBasis, clean_float, compute_forward_returns
+
+
+def _fast_spearman(a: np.ndarray, b: np.ndarray) -> float | None:
+    """Exact average-rank Spearman correlation via centered rank dot product."""
+    n = len(a)
+    if n < 2:
+        return None
+    ra = rankdata(a, method="average") - 0.5 * (n + 1.0)
+    rb = rankdata(b, method="average") - 0.5 * (n + 1.0)
+    da = float(np.dot(ra, ra))
+    db = float(np.dot(rb, rb))
+    if da <= 1e-18 or db <= 1e-18:
+        return None
+    rho = float(np.dot(ra, rb) / math.sqrt(da * db))
+    return rho if math.isfinite(rho) else None
 
 
 def _hac_mean_test(series: np.ndarray, maxlags: int) -> tuple[float | None, float | None]:
@@ -30,7 +45,7 @@ def _effective_breadth(bars: pd.DataFrame, symbols: list[str]) -> tuple[float | 
     if raw_count < 2 or bars.empty:
         return (1.0 if raw_count == 1 else None), raw_count
     df = bars.copy()
-    df["ret"] = df.groupby("symbol")["close"].pct_change()
+    df["ret"] = df.groupby("symbol")["close"].pct_change(fill_method=None)
     piv = df.pivot_table(index="timestamp", columns="symbol", values="ret")
     cols = [s for s in symbols if s in piv.columns]
     piv = piv[cols].dropna(how="all")
@@ -54,10 +69,13 @@ def _quantile_and_turnover_stats(
     n_quantiles: int = 5,
     min_cross_section: int = 3,
     assumed_cost_bps: float = 15.0,
+    pos_groups: list[tuple[Any, np.ndarray]] | None = None,
+    elig_arr: np.ndarray | None = None,
+    score_arr: np.ndarray | None = None,
+    sym_arr: np.ndarray | None = None,
+    sym_code_arr: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Compute deterministic quantile returns, spread, monotonicity, turnover, and breakeven bps."""
-    prev_long_set: set[str] = set()
-    prev_short_set: set[str] = set()
     prev_weights: dict[str, float] = {}
 
     bucket_rets: dict[int, list[float]] = {}
@@ -65,69 +83,89 @@ def _quantile_and_turnover_stats(
     spreads_net: list[float] = []
     turnovers: list[float] = []
     autocorrs: list[float] = []
-    prev_scores: pd.Series | None = None
+    prev_sym_codes: np.ndarray | None = None
+    prev_scores_arr: np.ndarray | None = None
 
-    k_use: int | None = None
-    for ts, grp in merged.groupby("timestamp", sort=True):
-        sub = grp[grp["eligible"] & grp["normalised_score"].notna() & grp[horizon_col].notna()].copy()
-        n = len(sub)
+    if pos_groups is None:
+        pos_groups = sorted(merged.groupby("timestamp", sort=True).indices.items(), key=lambda x: x[0])
+    if elig_arr is None:
+        elig_arr = merged["eligible"].to_numpy(dtype=bool)
+    if score_arr is None:
+        score_arr = merged["normalised_score"].to_numpy(dtype=float)
+    if sym_arr is None:
+        sym_arr = merged["symbol"].astype(str).to_numpy()
+    if sym_code_arr is None:
+        sym_sorted = sorted(set(sym_arr.tolist()))
+        sym_to_code = {s: idx for idx, s in enumerate(sym_sorted)}
+        sym_code_arr = np.array([sym_to_code[s] for s in sym_arr.tolist()], dtype=np.int32)
+    ret_arr = merged[horizon_col].to_numpy(dtype=float)
+
+    for _, grp_pos in pos_groups:
+        mask = elig_arr[grp_pos] & np.isfinite(score_arr[grp_pos]) & np.isfinite(ret_arr[grp_pos])
+        vpos = grp_pos[mask]
+        n = len(vpos)
         if n < min_cross_section:
             continue
         cur_k = min(n_quantiles, n)
-        if k_use is None:
-            k_use = cur_k
         if cur_k < 2:
             continue
 
-        # Deterministic tie breaking via symbol order
-        sub = sub.sort_values(["normalised_score", "symbol"], kind="mergesort").reset_index(drop=True)
+        sc_sub = score_arr[vpos]
+        rt_sub = ret_arr[vpos]
+        syms_sub = sym_arr[vpos]
+        codes_sub = sym_code_arr[vpos]
+
+        # Deterministic ordering identical to sort_values(["normalised_score", "symbol"], kind="mergesort")
+        order = np.lexsort((codes_sub, sc_sub))
+        rt_ord = rt_sub[order]
+        sym_ord = syms_sub[order]
+
         edges = np.array_split(np.arange(n), cur_k)
         q_means: list[float] = []
-        long_syms: set[str] = set()
-        short_syms: set[str] = set()
+        long_syms: list[str] = []
+        short_syms: list[str] = []
         cur_weights: dict[str, float] = {}
 
         for q_idx, pos in enumerate(edges, start=1):
             if len(pos) == 0:
                 continue
-            mean_q = float(sub.loc[pos, horizon_col].mean())
+            mean_q = float(np.mean(rt_ord[pos]))
             bucket_rets.setdefault(q_idx, []).append(mean_q)
             q_means.append(mean_q)
-            syms_q = set(sub.loc[pos, "symbol"].astype(str))
             if q_idx == 1:
-                short_syms = syms_q
+                short_syms = sym_ord[pos].tolist()
                 w_s = -1.0 / len(pos)
-                for s in syms_q:
+                for s in short_syms:
                     cur_weights[s] = w_s
             elif q_idx == cur_k:
-                long_syms = syms_q
+                long_syms = sym_ord[pos].tolist()
                 w_l = 1.0 / len(pos)
-                for s in syms_q:
+                for s in long_syms:
                     cur_weights[s] = w_l
 
         if long_syms and short_syms:
             spread = q_means[-1] - q_means[0]
             all_keys = set(prev_weights) | set(cur_weights)
-            # One-way turnover of the L/S leg portfolio (max 2.0 on complete L+S flip, normalized per unit gross 2)
             l1 = sum(abs(cur_weights.get(s, 0.0) - prev_weights.get(s, 0.0)) for s in all_keys) / 2.0
             turn = l1 if prev_weights else 1.0
             cost_drag = (2.0 * turn) * (assumed_cost_bps / 10000.0)
             spreads_gross.append(spread)
             spreads_net.append(spread - cost_drag)
             turnovers.append(turn)
-            prev_long_set, prev_short_set, prev_weights = long_syms, short_syms, cur_weights
+            prev_weights = cur_weights
 
-        cur_s = sub.set_index("symbol")["normalised_score"]
-        if prev_scores is not None:
-            common = cur_s.index.intersection(prev_scores.index)
-            if len(common) >= min_cross_section:
-                a = prev_scores.loc[common].to_numpy(dtype=float)
-                b = cur_s.loc[common].to_numpy(dtype=float)
-                if np.std(a) > 1e-12 and np.std(b) > 1e-12:
-                    rho = spearmanr(a, b).statistic
-                    if rho is not None and math.isfinite(float(rho)):
-                        autocorrs.append(float(rho))
-        prev_scores = cur_s
+        # Sort by symbol code for fast aligned Spearman autocorrelation with previous timestamp
+        c_ord = np.argsort(codes_sub, kind="mergesort")
+        cur_codes = codes_sub[c_ord]
+        cur_sc = sc_sub[c_ord]
+        if prev_sym_codes is not None and prev_scores_arr is not None:
+            _, i_prev, i_cur = np.intersect1d(prev_sym_codes, cur_codes, assume_unique=False, return_indices=True)
+            if len(i_prev) >= min_cross_section:
+                rho = _fast_spearman(prev_scores_arr[i_prev], cur_sc[i_cur])
+                if rho is not None:
+                    autocorrs.append(rho)
+        prev_sym_codes = cur_codes
+        prev_scores_arr = cur_sc
 
     quantile_summary = [
         {
@@ -154,7 +192,6 @@ def _quantile_and_turnover_stats(
     if gross_spread is not None and mean_turnover is not None and gross_spread > 0 and mean_turnover > 1e-9:
         breakeven_bps = clean_float((gross_spread / (2.0 * mean_turnover)) * 10000.0)
 
-    del prev_long_set, prev_short_set
     return {
         "n_quantiles": len(quantile_summary),
         "quantiles": quantile_summary,
@@ -303,7 +340,15 @@ def compute_signal_diagnostics(
             "coverage": coverage_diag,
         }
 
-    # Cross-sectional diagnostics across horizons
+    # Cross-sectional diagnostics across horizons (pre-extract arrays & timestamp groups once)
+    pos_groups = sorted(merged.groupby("timestamp", sort=True).indices.items(), key=lambda x: x[0])
+    elig_arr = merged["eligible"].to_numpy(dtype=bool)
+    score_arr = merged["normalised_score"].to_numpy(dtype=float)
+    sym_arr = merged["symbol"].astype(str).to_numpy()
+    sym_sorted = sorted(set(sym_arr.tolist()))
+    sym_to_code = {s: idx for idx, s in enumerate(sym_sorted)}
+    sym_code_arr = np.array([sym_to_code[s] for s in sym_arr.tolist()], dtype=np.int32)
+
     horizon_results: dict[str, Any] = {}
     decay_curve: list[dict[str, Any]] = []
     primary_h = horizons[0]
@@ -312,28 +357,38 @@ def compute_signal_diagnostics(
 
     for h in horizons:
         col = f"fwd_ret_{h}d"
+        ret_arr = merged[col].to_numpy(dtype=float)
         per_date_rows: list[dict[str, Any]] = []
         constant_dates = 0
         insufficient_dates = 0
 
-        for dt, grp in merged.groupby("timestamp", sort=True):
-            valid = grp[grp["eligible"] & grp["normalised_score"].notna() & grp[col].notna()]
-            if len(valid) < min_cross_section:
+        for dt, grp_pos in pos_groups:
+            vpos = grp_pos[elig_arr[grp_pos] & np.isfinite(score_arr[grp_pos]) & np.isfinite(ret_arr[grp_pos])]
+            if len(vpos) < min_cross_section:
                 insufficient_dates += 1
                 continue
-            sc = valid["normalised_score"].to_numpy(dtype=float)
-            rt = valid[col].to_numpy(dtype=float)
+            sc = score_arr[vpos]
+            rt = ret_arr[vpos]
             if float(np.std(sc)) <= 1e-12 or float(np.std(rt)) <= 1e-12:
                 constant_dates += 1
                 continue
-            rho = spearmanr(sc, rt).statistic
-            if rho is not None and math.isfinite(float(rho)):
-                per_date_rows.append({"timestamp": str(dt), "ic": float(rho), "n": len(valid)})
+            rho = _fast_spearman(sc, rt)
+            if rho is not None:
+                per_date_rows.append({"timestamp": str(dt), "ic": rho, "n": len(vpos)})
 
         ic_arr = np.array([r["ic"] for r in per_date_rows], dtype=float)
         n_ic = len(ic_arr)
         q_stats = _quantile_and_turnover_stats(
-            merged, col, n_quantiles=n_quantiles, min_cross_section=min_cross_section, assumed_cost_bps=assumed_cost_bps
+            merged,
+            col,
+            n_quantiles=n_quantiles,
+            min_cross_section=min_cross_section,
+            assumed_cost_bps=assumed_cost_bps,
+            pos_groups=pos_groups,
+            elig_arr=elig_arr,
+            score_arr=score_arr,
+            sym_arr=sym_arr,
+            sym_code_arr=sym_code_arr,
         )
 
         if n_ic == 0:

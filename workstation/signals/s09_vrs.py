@@ -79,7 +79,7 @@ class S09VolatilityRegimeSwitcher(StrategyPlugin):
         opt = optional_data or {}
         # Build equal-weight market proxy series per date across universe without future peeking
         piv_close = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        mkt_rets = piv_close.pct_change().mean(axis=1).fillna(0.0)
+        mkt_rets = piv_close.pct_change(fill_method=None).mean(axis=1).fillna(0.0)
         dates = piv_close.index.to_list()
         n = len(dates)
 

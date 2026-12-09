@@ -52,7 +52,7 @@ class S05GroupClusterContagion(StrategyPlugin):
         smap = extract_sector_map(bars, opt)
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
         vol_piv = bars.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
-        rets = piv.pct_change()
+        rets = piv.pct_change(fill_method=None)
         mkt_r = rets.mean(axis=1)
         dates = piv.index.to_list()
         n = len(dates)

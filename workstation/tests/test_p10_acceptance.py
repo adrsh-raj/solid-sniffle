@@ -140,10 +140,20 @@ class P10AcceptanceTests(unittest.TestCase):
                         first_fill.click()
                     page.screenshot(path=str(EVIDENCE_DIR / "p10_backtest_terminal.png"))
 
-                    # Flow 18: Missing optional data (`S18` shows NEEDS DATA cleanly!)
+                    # Flow 18 + Stale Result Separation: Switching to S18 shows stale banner & NEEDS DATA cleanly!
                     strat_sel = page.locator("label", has_text="Active Strategy").locator("select")
                     strat_sel.select_option("S18")
+                    page.get_by_test_id("stale-run-banner").wait_for(timeout=5000)
+                    self.assertIn("STALE / PREVIOUS RUN RESULT", page.get_by_test_id("stale-run-banner").inner_text())
                     self.assertIn("NEEDS DATA", badge_bar.inner_text())
+                    page.get_by_role("button", name="Clear Stale Result").click()
+                    self.assertEqual(page.get_by_test_id("stale-run-banner").count(), 0)
+
+                    # Check F8 Data Control Centre panels load cleanly
+                    page.get_by_role("tab", name="F8 Data & Calendars").click()
+                    page.get_by_text("Institutional Data Control Centre").wait_for(timeout=8000)
+                    page.get_by_text("Central Market Coverage Matrix").wait_for(timeout=8000)
+                    page.get_by_role("tab", name="F1 Backtest & Chart").click()
 
                     # Switch to S13 (works on OHLCV) for remaining flows
                     strat_sel.select_option("S13")

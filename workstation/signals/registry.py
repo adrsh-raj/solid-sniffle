@@ -79,8 +79,14 @@ def list_strategies(
         if bars is not None and not bars.empty:
             avail = plug.check_data_availability(bars, optional_data, position_mode=position_mode)
             meta["data_status"] = avail["data_status"]
+            meta["readiness_state"] = avail.get("readiness_state", "READY" if avail["available"] else "NEEDS_OPTIONAL_DATA")
+            meta["status_reason"] = avail.get("status_reason", avail["data_status"])
             meta["available"] = avail["available"]
             meta["missing_datasets"] = avail["missing_datasets"]
+            meta["required_history_bars"] = avail.get("required_history_bars", plug.warmup_bars)
+            meta["observed_max_bars"] = avail.get("observed_max_bars", 0)
+            meta["observed_instruments"] = avail.get("observed_instruments", 0)
+            meta["recommended_scopes"] = avail.get("recommended_scopes", [])
         else:
             missing_req = [
                 r
@@ -91,7 +97,13 @@ def list_strategies(
             meta["data_status"] = (
                 f"NEEDS DATA: {', '.join(missing_req)}" if missing_req else "NEEDS_BARS_SELECTION"
             )
+            meta["readiness_state"] = "NEEDS_OPTIONAL_DATA" if missing_req else "INSUFFICIENT_HISTORY"
+            meta["status_reason"] = meta["data_status"]
             meta["available"] = not bool(missing_req)
             meta["missing_datasets"] = missing_req
+            meta["required_history_bars"] = plug.warmup_bars
+            meta["observed_max_bars"] = 0
+            meta["observed_instruments"] = 0
+            meta["recommended_scopes"] = ["NIFTY_200"]
         rows.append(meta)
     return rows

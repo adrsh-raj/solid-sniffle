@@ -75,7 +75,7 @@ class S17MacroSensitivityTilt(StrategyPlugin):
         b = bars.copy()
         b["sector"] = b["symbol"].map(smap)
         piv = b.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        rets = piv.pct_change()
+        rets = piv.pct_change(fill_method=None)
         mkt_r = rets.mean(axis=1)
         sectors = sorted(set(b["sector"]))
         sec_excess = {

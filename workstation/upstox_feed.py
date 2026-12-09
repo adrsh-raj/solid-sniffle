@@ -234,7 +234,17 @@ def collect(req):
     if frame.oi.isna().any():
         frame.drop(columns="oi", inplace=True)
     name = f"Upstox · {req.group} · {req.key or req.industry or 'all members'} · {req.start}–{req.end}"
-    meta = data.snapshot(frame, {k: k for k in frame}, name, "unknown")
+    adj_basis = "vendor-adjusted" if req.group in BASKETS else "raw"
+    meta = data.snapshot(
+        frame,
+        {k: k for k in frame},
+        name,
+        adj_basis,
+        provider="upstox",
+        segment=SEGMENTS.get(req.group, "NSE_EQ"),
+        frequency="1d",
+        deduplicate_identical=True,
+    )
     manifest = {
         "selection": req.model_dump(mode="json"),
         "catalog": {k: v for k, v in source.items() if k != "items"},

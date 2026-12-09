@@ -44,7 +44,7 @@ def evaluate_stress_scenarios(
         df = bars.copy()
         df["timestamp"] = pd.to_datetime(df["timestamp"])
         piv = df.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        rets = piv.pct_change()
+        rets = piv.pct_change(fill_method=None)
         idx_dates = piv.index.tz_localize(None) if piv.index.tz is not None else piv.index
         for ep_id, start_s, end_s, desc in HISTORICAL_STRESS_EPISODES:
             mask = (idx_dates >= pd.Timestamp(start_s)) & (idx_dates <= pd.Timestamp(end_s))

@@ -45,7 +45,7 @@ def build_factor_risk_model(
     df["timestamp"] = pd.to_datetime(df["timestamp"])
     piv_c = df.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
     piv_v = df.pivot_table(index="timestamp", columns="symbol", values="volume").sort_index()
-    rets = piv_c.pct_change()
+    rets = piv_c.pct_change(fill_method=None)
     dates = piv_c.index.to_list()
     syms = sorted(piv_c.columns.tolist())
     n_sym = len(syms)

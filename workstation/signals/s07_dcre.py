@@ -112,4 +112,6 @@ class S07DispersionCorrelationEngine(StrategyPlugin):
         out["raw_score"] = out["gross_budget"]
         out["eligible"] = out["gross_budget"].notna()
         out["reason_codes"] = [[str(r)] for r in out["reason"].tolist()]
-        return out, {"series": rows}
+        return out, {
+            "series": [{**r, "timestamp": str(r["timestamp"])} for r in rows],
+        }

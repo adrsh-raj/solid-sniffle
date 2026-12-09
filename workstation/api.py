@@ -18,6 +18,18 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError, model_validator
 
 from . import data, jobs
+from .comparison import (
+    CombinationMethod,
+    ComparisonPolicy,
+    compare_runs,
+    compute_marginal_contribution,
+    delete_workspace,
+    diff_two_runs,
+    explore_combinations,
+    get_workspace,
+    list_workspaces,
+    save_workspace,
+)
 from .data_layer.calendar import (
     CalendarState,
     import_authoritative_calendar,
@@ -1597,6 +1609,150 @@ def validation_run_endpoint(req: ValidationRunRequest):
             ],
         )
     return payload
+
+
+def _load_runs_by_ids(run_ids: list[str]) -> list[dict[str, Any]]:
+    with lock, data.database() as db:
+        out: list[dict[str, Any]] = []
+        for rid in run_ids:
+            row = db.execute("SELECT result FROM runs WHERE id=?", [rid]).fetchone()
+            if not row:
+                raise HTTPException(404, f"Run absent: {rid}")
+            out.append(json.loads(row[0]))
+        return out
+
+
+class CompareRunsRequest(StrictModel):
+    run_ids: list[str] = Field(min_length=2, max_length=25)
+    comparison_policy: ComparisonPolicy = "common_dates"
+    rolling_window: int = Field(20, ge=5, le=120)
+    benchmark_run_id: str | None = None
+
+
+class DiffRunsRequest(StrictModel):
+    run_a_id: str
+    run_b_id: str
+
+
+class MarginalContributionRequest(StrictModel):
+    book_run_ids: list[str] = Field(min_length=1, max_length=25)
+    candidate_run_id: str
+
+
+class CombineRunsRequest(StrictModel):
+    run_ids: list[str] = Field(min_length=2, max_length=25)
+    method: CombinationMethod = "equal"
+    custom_weights: list[float] | None = None
+    n_trials_budget: int = Field(24, ge=4, le=200)
+    gross_cap: PositiveFloat = 1.0
+    turnover_cost_bps: NonNegativeFloat = 15.0
+    seed: int = 42
+
+
+class WorkspaceSaveRequest(StrictModel):
+    workspace_id: str | None = None
+    name: str = Field(min_length=1, max_length=120)
+    layout: dict[str, Any] = Field(default_factory=dict)
+    state: dict[str, Any] = Field(default_factory=dict)
+    notes: str = ""
+
+
+@app.get("/api/runs")
+def list_saved_runs():
+    with lock, data.database() as db:
+        rows = db.execute("SELECT id, result FROM runs ORDER BY id").fetchall()
+    summaries: list[dict[str, Any]] = []
+    for rid, r_json in rows:
+        obj = json.loads(r_json)
+        cfg = obj.get("config") or {}
+        summaries.append({
+            "id": rid,
+            "strategy": cfg.get("strategy"),
+            "symbol": cfg.get("symbol"),
+            "dataset": cfg.get("dataset"),
+            "cost_model": cfg.get("cost_model"),
+            "synthetic": obj.get("synthetic", False),
+            "metrics": obj.get("metrics") or {},
+            "provenance": obj.get("provenance") or {},
+        })
+    return summaries
+
+
+@app.post("/api/comparison/compare")
+def compare_runs_endpoint(req: CompareRunsRequest):
+    runs = _load_runs_by_ids(req.run_ids)
+    return _sanitize_json_numbers(
+        compare_runs(
+            runs,
+            comparison_policy=req.comparison_policy,
+            rolling_window=req.rolling_window,
+            benchmark_run_id=req.benchmark_run_id,
+        )
+    )
+
+
+@app.post("/api/comparison/diff")
+def diff_runs_endpoint(req: DiffRunsRequest):
+    runs = _load_runs_by_ids([req.run_a_id, req.run_b_id])
+    return _sanitize_json_numbers(diff_two_runs(runs[0], runs[1]))
+
+
+@app.post("/api/comparison/marginal")
+def marginal_contribution_endpoint(req: MarginalContributionRequest):
+    book = _load_runs_by_ids(req.book_run_ids)
+    cand = _load_runs_by_ids([req.candidate_run_id])[0]
+    return _sanitize_json_numbers(compute_marginal_contribution(book, cand))
+
+
+@app.post("/api/comparison/combine")
+def combine_runs_endpoint(req: CombineRunsRequest):
+    runs = _load_runs_by_ids(req.run_ids)
+    dataset_id = str((runs[0].get("config") or {}).get("dataset") or "")
+    return _sanitize_json_numbers(
+        explore_combinations(
+            runs,
+            method=req.method,
+            custom_weights=req.custom_weights,
+            n_trials_budget=req.n_trials_budget,
+            gross_cap=req.gross_cap,
+            turnover_cost_bps=req.turnover_cost_bps,
+            seed=req.seed,
+            dataset_id=dataset_id,
+            record_trials_root=data.ROOT,
+        )
+    )
+
+
+@app.get("/api/workspaces")
+def list_workspaces_endpoint():
+    return list_workspaces(root=data.ROOT)
+
+
+@app.post("/api/workspaces")
+def save_workspace_endpoint(req: WorkspaceSaveRequest):
+    return save_workspace(
+        name=req.name,
+        layout=req.layout,
+        state=req.state,
+        notes=req.notes,
+        workspace_id=req.workspace_id,
+        root=data.ROOT,
+    )
+
+
+@app.get("/api/workspaces/{workspace_id}")
+def get_workspace_endpoint(workspace_id: str):
+    ws = get_workspace(workspace_id, root=data.ROOT)
+    if not ws:
+        raise HTTPException(404, "Workspace absent")
+    return ws
+
+
+@app.delete("/api/workspaces/{workspace_id}")
+def delete_workspace_endpoint(workspace_id: str):
+    if not delete_workspace(workspace_id, root=data.ROOT):
+        raise HTTPException(404, "Workspace absent")
+    return {"deleted": workspace_id}
 
 
 @app.get("/api/runs/{key}")

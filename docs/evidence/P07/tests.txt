@@ -1,0 +1,23 @@
+=== PYTEST P7 ===
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: hypothesis-6.170.35, cov-7.1.0, anyio-4.16.0
+collecting ... collected 2 items
+
+workstation/tests/test_p7_comparison.py::P7ComparisonTests::test_compare_incompatibility_diff_and_marginal_contribution PASSED [ 50%]
+workstation/tests/test_p7_comparison.py::P7ComparisonTests::test_netted_combination_pareto_bayesian_and_api_workspaces PASSED [100%]
+
+=============================== warnings summary ===============================
+workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
+  /home/kali/Videos/solid-sniffle/workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+========================= 2 passed, 1 warning in 9.87s =========================
+=== RUFF CHECK P7 ===
+All checks passed!
+=== CORE UNITTEST ===
+=== WORKSTATION UNITTEST ===

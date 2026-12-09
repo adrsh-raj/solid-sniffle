@@ -1,0 +1,48 @@
+# QuantDesk Requirements Matrix
+
+Allowed statuses: `NOT STARTED`, `IMPLEMENTED UNVERIFIED`, `VERIFIED`, `BLOCKED`, `PARTIAL`.
+Rule: No requirement is `VERIFIED` without executed tests/checks and saved output under `docs/evidence/Pxx/`.
+
+## Phase P1 — Foundation & Data Engineering (Sections 2, 3, 15, 18, 19, 24, 25)
+
+| ID | Phase | Requirement | Implementation Path | Test ID | Command | Evidence Artifact | Status |
+|---|---|---|---|---|---|---|---|
+| P1-01 | P1 | Repository preflight, branch preservation & baseline verification | `ASSUMPTIONS.md`, `PROGRESS.md` | Baseline `unittest` suites | `PYTHONPATH=src python3 -m unittest discover -s tests -v && workstation/.venv/bin/python -m unittest discover -s workstation/tests -v` | `docs/evidence/P01/baseline.txt` | VERIFIED |
+| P1-02 | P1 | Python 3.11 dependencies (`polars`, `scipy`, `pytest`, `ruff`, existing stack) | `workstation/requirements.txt` | Env import check | `workstation/.venv/bin/python -c "import polars, scipy, duckdb, pyarrow, fastapi, pydantic"` | `docs/evidence/P01/env.txt` | VERIFIED |
+| P1-03 | P1 | Canonical Pydantic schemas & plugin protocols (`DatasetManifest`, `Instrument`, `MembershipInterval`, `CorporateAction`, `Bar`, `SignalFrame`, `TargetWeights`, `OrderIntent`, `SimulatedFill`, `Position`, `CashLedger`, `RiskEvent`, `Trial`, `RunManifest`, `ValidationReport`, `Dossier`, `Decision`) | `workstation/schemas.py` | `test_schemas_reject_nonfinite_and_validate_contracts` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-04 | P1 | DuckDB migrations, transactional writes & partitioned Parquet snapshots + raw receipts | `workstation/data_layer/store.py`, `workstation/data.py` | `test_duckdb_migrations_and_partitioned_parquet` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-05 | P1 | Duplicate handling: conflicting duplicates fail; identical duplicates deduplicate on option with report | `workstation/data.py`, `workstation/data_layer/quality.py` | `test_conflicting_vs_identical_duplicates` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-06 | P1 | Data quality reports (OHLC bounds, finite/positive price, nonneg volume, gaps, stale prices, outliers vs corp actions, IST timezone, unsupported actions) | `workstation/data_layer/quality.py`, `workstation/data.py` | `test_quality_diagnostics_and_unsupported_actions` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-07 | P1 | PIT joins (`event_time`, `available_at`, `ingested_at`), future-availability rejection, historical membership intervals + survivorship warnings | `workstation/data_layer/pit.py` | `test_pit_future_rejection_and_historical_membership` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-08 | P1 | Versioned NSE trading calendar (holidays, Muhurat, coverage bounds, custom CSV support) | `workstation/data_layer/calendar.py` | `test_versioned_nse_calendar_and_gaps` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-09 | P1 | Editable Indian 19-sector taxonomy, economic linkage graph, scope resolution across historical decision dates & data capability matrix | `workstation/data_layer/reference.py` | `test_taxonomy_linkage_scope_and_capabilities` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-10 | P1 | Deterministic synthetic data generator (planted-effect vs null datasets, separate seeds, explicit SYNTHETIC label, no auto-fallback) | `workstation/data_layer/synthetic.py` | `test_synthetic_generator_determinism_and_labels` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-11 | P1 | Persistent trial log, background job queue (states, cancellation never publishes success, restart recovery) & Kite `Retry-After`/token safety | `workstation/jobs.py`, `workstation/history.py`, `workstation/api.py` | `test_job_queue_cancel_recovery_and_trial_persistence` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+| P1-12 | P1 | Typed API endpoints for P1 capabilities (datasets quality/as-of, synthetic, taxonomy, linkage graph, calendars, capabilities, jobs, trials) | `workstation/api.py` | `test_p1_api_endpoints_and_nonfinite_rejection` | `workstation/.venv/bin/python -m pytest workstation/tests/test_p1_foundation.py -v` | `docs/evidence/P01/tests.txt` | VERIFIED |
+
+## Phase P2 — Backtest Engine, Costs & Metrics (Sections 2, 8, 13, 20.1, 21, 25)
+
+| ID | Phase | Requirement | Implementation Path | Test ID | Command | Evidence Artifact | Status |
+|---|---|---|---|---|---|---|---|
+| P2-01 | P2 | Explicit execution clock, trailing ADV sizing, opening liquidity checks, partial-fill residuals, lot rounding, Decimal/paise cash+asset-liab=NAV accounting | `workstation/engine/kernel.py`, `workstation/engine/replay.py` | `test_hand_calculated_ledger_and_accounting_invariants` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-02 | P2 | Event-driven & vectorised signal paths sharing one accounting kernel + full parity (fills, positions, cash, fees, NAV, risk events) | `workstation/engine/kernel.py`, `workstation/engine/replay.py` | `test_full_event_vectorised_parity` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-03 | P2 | Look-ahead detector (future mutation invariance + leaky negative control that fails detection) | `workstation/engine/parity.py` | `test_lookahead_detector_and_negative_control` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-04 | P2 | Versioned India cost model (brokerage, STT, exchange, SEBI, stamp, GST, DP, borrow/financing) + slippage models (fixed, half-spread, vol-scaled, sqrt impact) + delay/cost stress | `workstation/engine/costs.py` | `test_india_cost_model_slippage_and_stress` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-05 | P2 | Short-leg policy enforcement (LONG_ONLY, INTRADAY square-off, FUTURES chain/margin/roll; blocks naked overnight cash-equity shorts) & corp action causality | `workstation/engine/kernel.py` | `test_short_leg_policy_and_corp_actions` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-06 | P2 | Capacity analysis (days to liquidate at X% ADV, AUM capacity curve vs net Sharpe/drag) | `workstation/engine/capacity.py` | `test_capacity_curve_and_liquidation_days` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-07 | P2 | Comprehensive metrics & trade analytics (returns, risk, ratios, MAE/MFE, streaks, benchmark capture, undefined=null with reason, hand-checked formulas) | `workstation/engine/metrics.py` | `test_metrics_against_hand_calculated_values` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-08 | P2 | Deterministic result cache keyed by strategy, params, dataset hash, cost model, slippage, seed, code version + API integration | `workstation/api.py`, `workstation/engine/` | `test_p2_api_runs_costs_capacity_and_cache` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+| P2-09 | P2 | Static & grep guard verifying zero live broker order placement/routing endpoints anywhere in repo | `workstation/tests/test_p2_engine.py` | `test_no_live_order_placement_code` | `workstation/.venv/bin/pytest workstation/tests/test_p2_engine.py -v` | `docs/evidence/P02/tests.txt` | NOT STARTED |
+
+## Phases P3–P10 — Planned (Out of Scope for Session P1–P2)
+
+| ID | Phase | Requirement | Implementation Path | Test ID | Command | Evidence Artifact | Status |
+|---|---|---|---|---|---|---|---|
+| P3-01 | P3 | Signal Research Lab (IC/ICIR/decay/quantiles/orthogonalisation/combination/fundamental law) | TBD | TBD | TBD | TBD | NOT STARTED |
+| P4-01 | P4 | Original Strategy Library S01–S20 in dependency order + `docs/strategies/Sxx.md` + tests | TBD | TBD | TBD | TBD | NOT STARTED |
+| P5-01 | P5 | Portfolio Construction, Barra-style Risk Model, Attribution, Risk Engine & Stress Tests | TBD | TBD | TBD | TBD | NOT STARTED |
+| P6-01 | P6 | Statistical Validation Suite (Trial log/PSR/DSR/PBO/Walk-forward/Purged CV/Holdout lock/Monte Carlo/Placebo) | TBD | TBD | TBD | TBD | NOT STARTED |
+| P7-01 | P7 | Comparison & Combination Workbench + Marginal Contribution | TBD | TBD | TBD | TBD | NOT STARTED |
+| P8-01 | P8 | Investment Committee Module (Dossier, Pre-registration, Scorecard, Gates, Monitor, Kill Criteria, Memo Export) | TBD | TBD | TBD | TBD | NOT STARTED |
+| P9-01 | P9 | Bloomberg-style Terminal UI (all panels, command bar, dockable layout, exports, browser E2E) | TBD | TBD | TBD | TBD | NOT STARTED |
+| P10-01 | P10 | Hardening, 500-symbol benchmark, full CI/lint/security/docs & final `COMPLETION_REPORT.md` | TBD | TBD | TBD | TBD | NOT STARTED |

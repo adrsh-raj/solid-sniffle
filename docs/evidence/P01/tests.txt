@@ -1,0 +1,78 @@
+=== Core tests ===
+test_gate_and_reconciliation (test_pipeline.PipelineTests.test_gate_and_reconciliation) ... ok
+test_hand_calculated_split_dividend_and_partial_fill (test_pipeline.PipelineTests.test_hand_calculated_split_dividend_and_partial_fill) ... ok
+test_historical_subset_rejected_and_late_receipts_hidden (test_pipeline.PipelineTests.test_historical_subset_rejected_and_late_receipts_hidden) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f6c37b75f30>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_holdout_and_idempotent_replay (test_pipeline.PipelineTests.test_holdout_and_idempotent_replay) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f6c379ba7a0>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_visibility_and_removed_member (test_pipeline.PipelineTests.test_visibility_and_removed_member) ... /usr/lib/python3.14/json/decoder.py:361: ResourceWarning: unclosed database in <sqlite3.Connection object at 0x7f6c379ba890>
+  obj, end = self.scan_once(s, idx)
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+ok
+test_archive_fallback_after_old_failed_attempt (test_universe.UniverseTests.test_archive_fallback_after_old_failed_attempt) ... ok
+test_cache_refresh_failure_and_history (test_universe.UniverseTests.test_cache_refresh_failure_and_history) ... ok
+test_diagnostic_on_two_invalid_responses (test_universe.UniverseTests.test_diagnostic_on_two_invalid_responses) ... ok
+test_reject_invalid_inputs (test_universe.UniverseTests.test_reject_invalid_inputs) ... ok
+test_duplicates_and_bad_prices (test_upstox.UpstoxDailyTests.test_duplicates_and_bad_prices) ... ok
+test_visibility_and_fingerprint (test_upstox.UpstoxDailyTests.test_visibility_and_fingerprint) ... ok
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.584s
+
+OK
+=== Workstation tests (unittest) ===
+test_basket_uses_one_capital_and_keeps_idle_sleeves (test_basket.BasketTests.test_basket_uses_one_capital_and_keeps_idle_sleeves) ... ok
+test_saved_receipt_fetch_and_industry_filter (test_feed.FeedTests.test_saved_receipt_fetch_and_industry_filter) ... ok
+test_accounting_and_metrics (test_m1.WorkstationTests.test_accounting_and_metrics) ... ok
+test_actions_apply_before_open_without_rewriting_earlier_bars (test_m1.WorkstationTests.test_actions_apply_before_open_without_rewriting_earlier_bars) ... ok
+test_calendar_is_versioned (test_m1.WorkstationTests.test_calendar_is_versioned) ... ok
+test_future_mutation_and_engine_parity (test_m1.WorkstationTests.test_future_mutation_and_engine_parity) ... ok
+test_import_formats_cache_and_validation (test_m1.WorkstationTests.test_import_formats_cache_and_validation) ... ok
+test_zero_volume_and_end_mark (test_m1.WorkstationTests.test_zero_volume_and_end_mark) ... ok
+test_conflicting_vs_identical_duplicates (test_p1_foundation.P1FoundationTests.test_conflicting_vs_identical_duplicates) ... ok
+test_duckdb_migrations_and_partitioned_parquet (test_p1_foundation.P1FoundationTests.test_duckdb_migrations_and_partitioned_parquet) ... ok
+test_job_queue_cancel_recovery_and_trial_persistence (test_p1_foundation.P1FoundationTests.test_job_queue_cancel_recovery_and_trial_persistence) ... ok
+test_p1_api_endpoints_and_nonfinite_rejection (test_p1_foundation.P1FoundationTests.test_p1_api_endpoints_and_nonfinite_rejection) ... ok
+test_pit_future_rejection_and_historical_membership (test_p1_foundation.P1FoundationTests.test_pit_future_rejection_and_historical_membership) ... ok
+test_quality_diagnostics_and_unsupported_actions (test_p1_foundation.P1FoundationTests.test_quality_diagnostics_and_unsupported_actions) ... ok
+test_schemas_reject_nonfinite_and_validate_contracts (test_p1_foundation.P1FoundationTests.test_schemas_reject_nonfinite_and_validate_contracts) ... ok
+test_synthetic_generator_determinism_and_labels (test_p1_foundation.P1FoundationTests.test_synthetic_generator_determinism_and_labels) ... ok
+test_taxonomy_linkage_scope_and_capabilities (test_p1_foundation.P1FoundationTests.test_taxonomy_linkage_scope_and_capabilities) ... ok
+test_versioned_nse_calendar_and_gaps (test_p1_foundation.P1FoundationTests.test_versioned_nse_calendar_and_gaps) ... ok
+
+----------------------------------------------------------------------
+Ran 18 tests in 3.586s
+
+OK
+=== Workstation P1 tests (pytest) ===
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: anyio-4.16.0
+collecting ... collected 10 items
+
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_conflicting_vs_identical_duplicates PASSED [ 10%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_duckdb_migrations_and_partitioned_parquet PASSED [ 20%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_job_queue_cancel_recovery_and_trial_persistence PASSED [ 30%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_p1_api_endpoints_and_nonfinite_rejection PASSED [ 40%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_pit_future_rejection_and_historical_membership PASSED [ 50%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_quality_diagnostics_and_unsupported_actions PASSED [ 60%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_schemas_reject_nonfinite_and_validate_contracts PASSED [ 70%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_synthetic_generator_determinism_and_labels PASSED [ 80%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_taxonomy_linkage_scope_and_capabilities PASSED [ 90%]
+workstation/tests/test_p1_foundation.py::P1FoundationTests::test_versioned_nse_calendar_and_gaps PASSED [100%]
+
+=============================== warnings summary ===============================
+workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37
+  /home/kali/Videos/solid-sniffle/workstation/.venv/lib/python3.11/site-packages/starlette/testclient.py:37: DeprecationWarning: The anyio.abc.BlockingPortal alias is deprecated, use anyio.from_thread.BlockingPortal instead.
+    _PortalFactoryType = typing.Callable[[], typing.ContextManager[anyio.abc.BlockingPortal]]
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+======================== 10 passed, 1 warning in 2.81s =========================
+=== Ruff check ===
+All checks passed!

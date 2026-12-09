@@ -1,13 +1,14 @@
 """Load saved Upstox candles or optionally download read-only Kite history."""
+from __future__ import annotations
 
 import argparse
 import datetime as dt
 import json
 import os
-from pathlib import Path
 import sqlite3
 import tempfile
 import time
+from pathlib import Path
 from urllib.parse import unquote, urlparse
 
 import httpx
@@ -16,7 +17,23 @@ import pandas as pd
 from . import data
 
 
-def upstox(path):
+def _redact_secrets(text: str) -> str:
+    for env_key in ("KITE_API_KEY", "KITE_ACCESS_TOKEN", "UPSTOX_ACCESS_TOKEN"):
+        val = os.environ.get(env_key, "")
+        if val:
+            text = text.replace(val, "[REDACTED]")
+    return text
+
+
+def _retry_delay(response: httpx.Response | None, attempt: int) -> float:
+    if response is not None:
+        raw_after = response.headers.get("Retry-After", "").strip()
+        if raw_after.isdigit():
+            return min(float(raw_after), 60.0)
+    return float(2**attempt)
+
+
+def upstox(path: Path) -> pd.DataFrame:
     records = []
     with sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True) as db:
         for url, body, digest in db.execute("SELECT url,body,digest FROM receipt"):
@@ -32,7 +49,7 @@ def upstox(path):
     return pd.DataFrame(records, columns=cols).drop_duplicates()
 
 
-def kite(token, symbol, interval, start, end):
+def kite(token: int, symbol: str, interval: str, start: dt.date, end: dt.date) -> pd.DataFrame:
     if end < start:
         raise ValueError("End precedes start")
     # Conservative caps in calendar days, inclusive of both endpoints.
@@ -56,12 +73,10 @@ def kite(token, symbol, interval, start, end):
             if cache.exists():
                 candles = json.loads(cache.read_bytes())
             else:
-                auth = (
-                    "token "
-                    + os.environ["KITE_API_KEY"]
-                    + ":"
-                    + os.environ["KITE_ACCESS_TOKEN"]
-                )
+                api_key = os.environ["KITE_API_KEY"]
+                access_token = os.environ["KITE_ACCESS_TOKEN"]
+                auth = f"token {api_key}:{access_token}"
+                response = None
                 for attempt in range(4):
                     time.sleep(0.35)
                     try:
@@ -79,10 +94,20 @@ def kite(token, symbol, interval, start, end):
                             break
                         if attempt == 3:
                             response.raise_for_status()
-                    except httpx.TransportError:
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code != 429 and exc.response.status_code < 500:
+                            raise ValueError(
+                                _redact_secrets(f"Kite API rejected request ({exc.response.status_code})")
+                            ) from None
                         if attempt == 3:
-                            raise
-                    time.sleep(2**attempt)
+                            raise ValueError(
+                                _redact_secrets(f"Kite API transient failure ({exc.response.status_code})")
+                            ) from None
+                    except httpx.TransportError as exc:
+                        if attempt == 3:
+                            raise ValueError(_redact_secrets(f"Kite network failure: {exc}")) from None
+                    time.sleep(_retry_delay(response, attempt))
+                assert response is not None
                 candles = response.json()["data"]["candles"]
                 if (
                     candles

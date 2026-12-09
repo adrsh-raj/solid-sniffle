@@ -5,3 +5,7 @@ __pycache__/
 .env.*
 private-data/
 *.sqlite*
+.pytest_cache/
+.ruff_cache/
+.gravitas/sessions/
+

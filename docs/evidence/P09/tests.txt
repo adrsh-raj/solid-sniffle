@@ -1,0 +1,28 @@
+=== FRONTEND BUILD ===
+
+> quantdesk-terminal@0.1.0 build
+> tsc --noEmit && vite build
+
+vite v6.4.1 building for production...
+transforming...
+✓ 595 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                     0.40 kB │ gzip:   0.29 kB
+dist/assets/index-BwGQi6uL.css      6.52 kB │ gzip:   2.05 kB
+dist/assets/index-DmjvDXl8.js   1,321.92 kB │ gzip: 428.56 kB
+✓ built in 4.79s
+=== PYTEST P9 UI ===
+============================= test session starts ==============================
+platform linux -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- /home/kali/Videos/solid-sniffle/workstation/.venv/bin/python
+cachedir: .pytest_cache
+hypothesis profile 'default'
+rootdir: /home/kali/Videos/solid-sniffle
+plugins: hypothesis-6.170.35, cov-7.1.0, anyio-4.16.0
+collecting ... collected 1 item
+
+workstation/tests/test_p9_terminal_ui.py::P9TerminalUITests::test_terminal_ui_renders_executes_commands_and_switches_panels PASSED [100%]
+
+============================== 1 passed in 11.40s ==============================
+=== RUFF CHECK P9 ===
+All checks passed!

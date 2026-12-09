@@ -1,0 +1,1001 @@
+import React, { useMemo, useState } from "react";
+import { api, fmtInr, fmtNum } from "../api";
+import { Dataset } from "./DataFeeds";
+import { EChartBox } from "./EChartBox";
+import { VirtualGrid } from "./VirtualGrid";
+
+export function SignalLabPanel({
+  datasetId,
+  strategy,
+  params,
+  symbol,
+  sigLab,
+  onRunDiagnostics,
+  busy,
+  onError,
+}: {
+  datasetId: string;
+  strategy: string;
+  params: Record<string, any>;
+  symbol: string | null;
+  sigLab: any;
+  onRunDiagnostics: (preproc: string[]) => Promise<void>;
+  busy: boolean;
+  onError: (msg: string) => void;
+}) {
+  const [preproc, setPreproc] = useState<string[]>(["winsorise", "z_score"]);
+  const [orthoRes, setOrthoRes] = useState<any>(null);
+  const [combMethod, setCombMethod] = useState("ic_weighted");
+  const [combRes, setCombRes] = useState<any>(null);
+
+  const diag = sigLab?.diagnostics;
+  const decayOption = useMemo(() => {
+    if (!diag?.decay_curve?.length) return null;
+    return {
+      tooltip: { trigger: "axis" },
+      grid: { left: 52, right: 20, top: 20, bottom: 32 },
+      xAxis: { type: "category", data: diag.decay_curve.map((x: any) => `${x.horizon}d`) },
+      yAxis: { type: "value", splitLine: { lineStyle: { color: "#1e293b" } } },
+      series: [
+        {
+          type: "bar",
+          name: "Mean IC",
+          data: diag.decay_curve.map((x: any) => x.mean_ic ?? 0),
+          itemStyle: { color: "#fbbf24" },
+        },
+      ],
+    };
+  }, [diag]);
+
+  const quantOption = useMemo(() => {
+    if (!diag?.horizons) return null;
+    const keys = Object.keys(diag.horizons);
+    const firstKey = keys.find((k) => diag.horizons[k]?.quantiles?.length) || keys[0];
+    const qs = diag.horizons[firstKey]?.quantiles;
+    if (!qs?.length) return null;
+    return {
+      tooltip: { trigger: "axis" },
+      grid: { left: 55, right: 20, top: 20, bottom: 32 },
+      xAxis: { type: "category", data: qs.map((q: any) => `Q${q.quantile}`) },
+      yAxis: { type: "value", axisLabel: { formatter: (v: number) => `${(v * 100).toFixed(2)}%` }, splitLine: { lineStyle: { color: "#1e293b" } } },
+      series: [
+        {
+          type: "bar",
+          name: `Mean Fwd Return (${firstKey}d)`,
+          data: qs.map((q: any) => q.mean_return ?? 0),
+          itemStyle: { color: "#34d399" },
+        },
+      ],
+    };
+  }, [diag]);
+
+  async function runOrtho() {
+    if (!datasetId) return;
+    try {
+      const r = await api("research/orthogonalise", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: datasetId,
+          target_strategy: strategy,
+          factor_strategies: ["cross_sectional_momentum", "trailing_volatility"],
+          horizon: 5,
+          params,
+        }),
+      });
+      setOrthoRes(r);
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  async function runCombine() {
+    if (!datasetId) return;
+    try {
+      const r = await api("research/combine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: datasetId,
+          strategies: [strategy, "cross_sectional_momentum", "trailing_volatility"],
+          method: combMethod,
+          horizon: 5,
+          min_train_dates: 20,
+          params,
+        }),
+      });
+      setCombRes(r);
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  return (
+    <div className="stack-md">
+      <div className="panel-card">
+        <div className="row-between">
+          <h2>Signal Research Lab · {strategy} {symbol ? `(${symbol})` : "(Cross-Section)"}</h2>
+          <div className="row-gap">
+            {(["winsorise", "z_score", "rank_normalise", "sector_neutralise"] as const).map((step) => (
+              <label key={step} className="inline-check">
+                <input
+                  type="checkbox"
+                  checked={preproc.includes(step)}
+                  onChange={(e) =>
+                    setPreproc((p) => (e.target.checked ? [...p, step] : p.filter((x) => x !== step)))
+                  }
+                />
+                {step}
+              </label>
+            ))}
+            <button type="button" className="btn-primary" disabled={!datasetId || busy} onClick={() => onRunDiagnostics(preproc)}>
+              {busy ? "Computing..." : "Compute IC Diagnostics"}
+            </button>
+          </div>
+        </div>
+        {!diag ? (
+          <p className="empty-state">Select a dataset & strategy and click Compute IC Diagnostics (or enter `IC {strategy}` in command bar).</p>
+        ) : (
+          <div className="stack-sm">
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>MODE</small><b>{diag.mode?.toUpperCase()}</b></div>
+              <div className="kpi-box"><small>HALF-LIFE</small><b>{diag.alpha_half_life_days ? `${fmtNum(diag.alpha_half_life_days)}d` : "—"}</b></div>
+              <div className="kpi-box"><small>RECOMMENDED HOLD</small><b>{diag.recommended_holding_period ? `${diag.recommended_holding_period}d` : "—"}</b></div>
+              <div className="kpi-box"><small>COVERAGE</small><b>{fmtNum((diag.coverage?.coverage_ratio ?? 0) * 100)}%</b></div>
+              {diag.fundamental_law && (
+                <div className="kpi-box" title="Fundamental Law check using eigenvalue effective breadth"><small>FUNDAMENTAL IR</small><b>{fmtNum(diag.fundamental_law.predicted_ir)} vs {fmtNum(diag.fundamental_law.realized_ir)}</b></div>
+              )}
+            </div>
+            <div className="grid-2">
+              <EChartBox title={`IC Decay (${strategy})`} option={decayOption} height={240} />
+              <EChartBox title={`Quantile Forward Returns`} option={quantOption} height={240} />
+            </div>
+            <VirtualGrid
+              title="IC Horizons Matrix"
+              height={190}
+              rows={Object.entries(diag.horizons || {}).map(([h, d]: [string, any]) => ({
+                horizon: `${h}d`,
+                mean_ic: d.mean_ic,
+                icir: d.icir,
+                hac_t_stat: d.hac_t_stat,
+                hit_rate: d.ic_hit_rate,
+                spread_ls_gross: d.quantile_spread_gross,
+                spread_ls_net: d.quantile_spread_net,
+                monotonicity: d.monotonicity,
+                turnover: d.turnover,
+                breakeven_bps: d.breakeven_cost_bps,
+              }))}
+            />
+          </div>
+        )}
+      </div>
+
+      <div className="grid-2">
+        <div className="panel-card">
+          <div className="row-between">
+            <h3>Orthogonalisation & Residual Alpha</h3>
+            <button type="button" disabled={!datasetId} onClick={runOrtho}>Run Orthogonalise</button>
+          </div>
+          {!orthoRes ? (
+            <p className="empty-state">Regresses {strategy} on existing factors to verify independent residual IC.</p>
+          ) : (
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>RAW IC</small><b>{fmtNum(orthoRes.raw_ic, 4)}</b></div>
+              <div className="kpi-box"><small>RESIDUAL IC</small><b>{fmtNum(orthoRes.residual_ic, 4)}</b></div>
+              <div className="kpi-box"><small>MEAN FACTOR R²</small><b>{fmtNum(orthoRes.mean_factor_r2, 4)}</b></div>
+            </div>
+          )}
+        </div>
+
+        <div className="panel-card">
+          <div className="row-between">
+            <h3>Walk-Forward Signal Stacking</h3>
+            <div className="row-gap">
+              <select value={combMethod} onChange={(e) => setCombMethod(e.target.value)}>
+                {["equal", "ic_weighted", "icir_weighted", "shrinkage", "pca", "ridge", "gbm"].map((m) => (
+                  <option key={m}>{m}</option>
+                ))}
+              </select>
+              <button type="button" disabled={!datasetId} onClick={runCombine}>Combine OOS</button>
+            </div>
+          </div>
+          {!combRes ? (
+            <p className="empty-state">Chronological walk-forward stacking across signals (PCA/Ridge/GBM fit on training only).</p>
+          ) : (
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>METHOD</small><b>{combRes.method}</b></div>
+              <div className="kpi-box"><small>OOS DATES</small><b>{combRes.evaluated_dates}</b></div>
+              <div className="kpi-box"><small>5D IC</small><b>{fmtNum(combRes.oos_diagnostics?.horizons?.["5"]?.mean_ic, 4)}</b></div>
+              <div className="kpi-box"><small>5D ICIR</small><b>{fmtNum(combRes.oos_diagnostics?.horizons?.["5"]?.icir, 3)}</b></div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function PortfolioRiskPanel({
+  datasetId,
+  strategy,
+  params,
+  capital,
+  lakhCrore,
+  onError,
+}: {
+  datasetId: string;
+  strategy: string;
+  params: Record<string, any>;
+  capital: number;
+  lakhCrore: boolean;
+  onError: (s: string) => void;
+}) {
+  const [method, setMethod] = useState("cost_aware");
+  const [nameCap, setNameCap] = useState(0.30);
+  const [secCap, setSecCap] = useState(0.55);
+  const [grossCap, setGrossCap] = useState(1.0);
+  const [optRes, setOptRes] = useState<any>(null);
+  const [factorRes, setFactorRes] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function runOptimize() {
+    if (!datasetId) return;
+    setBusy(true);
+    try {
+      const r = await api("portfolio/optimize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: datasetId,
+          method,
+          strategy,
+          params,
+          constraints: {
+            per_name_cap: nameCap,
+            sector_cap: secCap,
+            gross_cap: grossCap,
+            capital,
+          },
+        }),
+      });
+      setOptRes(r);
+      const fm = await api("risk/factor-model", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset: datasetId, weights: r.executable_weights }),
+      });
+      setFactorRes(fm);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const secRiskOpt = useMemo(() => {
+    const bySec = factorRes?.decomposition?.risk_by_sector || optRes?.risk_decomposition?.risk_by_sector;
+    if (!bySec) return null;
+    const secs = Object.keys(bySec);
+    return {
+      tooltip: { trigger: "axis" },
+      grid: { left: 60, right: 20, top: 20, bottom: 32 },
+      xAxis: { type: "category", data: secs },
+      yAxis: { type: "value", splitLine: { lineStyle: { color: "#1e293b" } } },
+      series: [{ type: "bar", name: "Component Risk", data: secs.map((s) => bySec[s]), itemStyle: { color: "#38bdf8" } }],
+    };
+  }, [optRes, factorRes]);
+
+  return (
+    <div className="stack-md">
+      <div className="panel-card">
+        <div className="row-between">
+          <h2>Portfolio Construction & Barra Factor Model</h2>
+          <div className="row-gap">
+            <select value={method} onChange={(e) => setMethod(e.target.value)}>
+              {["equal", "inverse_vol", "erc", "hrp", "shrinkage_mvo", "black_litterman", "cost_aware"].map((m) => (
+                <option key={m}>{m}</option>
+              ))}
+            </select>
+            <label className="inline-num">Name cap <input type="number" step="0.05" value={nameCap} onChange={(e) => setNameCap(+e.target.value)} /></label>
+            <label className="inline-num">Sec cap <input type="number" step="0.05" value={secCap} onChange={(e) => setSecCap(+e.target.value)} /></label>
+            <label className="inline-num">Gross cap <input type="number" step="0.1" value={grossCap} onChange={(e) => setGrossCap(+e.target.value)} /></label>
+            <button type="button" className="btn-primary" disabled={!datasetId || busy} onClick={runOptimize}>
+              {busy ? "Optimizing..." : "Optimize Portfolio"}
+            </button>
+          </div>
+        </div>
+        {!optRes ? (
+          <p className="empty-state">Select a multi-symbol dataset and click Optimize Portfolio (command: `OPT {method}`).</p>
+        ) : (
+          <div className="stack-sm">
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>SOLVER</small><b>{optRes.solver_status}</b></div>
+              <div className="kpi-box"><small>FEASIBLE</small><b className={optRes.feasible ? "ok-txt" : "bad-txt"}>{optRes.feasible ? "YES" : "NO (SAFE FALLBACK)"}</b></div>
+              <div className="kpi-box"><small>GROSS / CASH</small><b>{fmtNum(optRes.gross_exposure * 100)}% / {fmtNum(optRes.cash_weight * 100)}%</b></div>
+              <div className="kpi-box"><small>PORTFOLIO VOL (ANN)</small><b>{fmtNum((optRes.risk_decomposition?.portfolio_vol_annual ?? 0) * 100)}%</b></div>
+              <div className="kpi-box"><small>BETA / TE</small><b>{fmtNum(optRes.risk_decomposition?.portfolio_beta)} / {fmtNum((optRes.risk_decomposition?.tracking_error_annual ?? 0) * 100)}%</b></div>
+              <div className="kpi-box"><small>EFF. BETS / HHI</small><b>{fmtNum(optRes.risk_decomposition?.effective_number_of_bets)} / {fmtNum(optRes.risk_decomposition?.hhi, 3)}</b></div>
+            </div>
+            {optRes.disabled_factors && Object.keys(optRes.disabled_factors).length > 0 && (
+              <div className="warn-banner">
+                Missing factor inputs deactivated (never faked): {Object.entries(optRes.disabled_factors).map(([k, v]) => `${k} -> ${v}`).join(" · ")}
+              </div>
+            )}
+            <div className="grid-2">
+              <VirtualGrid
+                title="Executable Weights & Component Risk"
+                height={240}
+                rows={Object.keys(optRes.executable_weights || {}).map((s) => ({
+                  symbol: s,
+                  continuous_w: optRes.continuous_weights?.[s],
+                  executable_w: optRes.executable_weights?.[s],
+                  shares: optRes.executable_shares?.[s],
+                  notional: fmtInr((optRes.executable_weights?.[s] ?? 0) * capital, lakhCrore),
+                  marginal_risk: optRes.risk_decomposition?.marginal_risk_by_symbol?.[s],
+                  component_risk: optRes.risk_decomposition?.component_risk_by_symbol?.[s],
+                }))}
+              />
+              <EChartBox title="Risk Contribution by Sector" option={secRiskOpt} height={240} />
+            </div>
+            <div className="row-between">
+              <small className="mono">Binding Constraints: {(optRes.binding_constraints || []).join(", ") || "None"}</small>
+              <small className="mono">Shadow Prices: {JSON.stringify(optRes.shadow_prices || {})}</small>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function ValidationPanel({
+  datasetId,
+  strategy,
+  params,
+  capital,
+  valRes,
+  setValRes,
+  onError,
+}: {
+  datasetId: string;
+  strategy: string;
+  params: Record<string, any>;
+  capital: number;
+  valRes: any;
+  setValRes: (v: any) => void;
+  onError: (s: string) => void;
+}) {
+  const [wfRes, setWfRes] = useState<any>(null);
+  const [stabRes, setStabRes] = useState<any>(null);
+  const [holdoutStatus, setHoldoutStatus] = useState<any>(null);
+  const [reviewer, setReviewer] = useState("QUANT_LEAD");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  async function runFullVal() {
+    if (!datasetId) return;
+    setBusy(true);
+    try {
+      const r = await api("validation/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: datasetId,
+          strategy,
+          params,
+          candidate_params: strategy.startsWith("S") ? [params, params] : [{ fast: 5, slow: 15 }, { fast: 8, slow: 22 }, { fast: 12, slow: 30 }],
+          capital,
+          n_mc_sims: 100,
+        }),
+      });
+      setValRes(r);
+      setHoldoutStatus(r.holdout);
+      const wf = await api("validation/walk-forward", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: datasetId,
+          strategy,
+          param_grid: strategy.startsWith("S") ? [params] : [{ fast: 5, slow: 15 }, { fast: 10, slow: 25 }],
+          train_bars: 35,
+          test_bars: 15,
+          step_bars: 15,
+        }),
+      });
+      setWfRes(wf);
+      const st = await api("validation/stability", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset: datasetId, strategy }),
+      });
+      setStabRes(st);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function unlockHoldoutAction() {
+    if (!datasetId) return;
+    try {
+      const hs = await api("validation/holdout/unlock", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ dataset: datasetId, reviewer, reason }),
+      });
+      setHoldoutStatus(hs);
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  const wfOption = useMemo(() => {
+    const wf = wfRes?.walk_forward;
+    if (!wf?.stitched_equity?.length) return null;
+    return {
+      tooltip: { trigger: "axis" },
+      grid: { left: 55, right: 20, top: 20, bottom: 32 },
+      xAxis: { type: "category", data: wf.stitched_dates.map((s: string) => s.slice(0, 10)) },
+      yAxis: { type: "value", scale: true, splitLine: { lineStyle: { color: "#1e293b" } } },
+      series: [{ type: "line", name: "Stitched OOS Equity", data: wf.stitched_equity, showSymbol: false, lineStyle: { color: "#34d399", width: 2 } }],
+    };
+  }, [wfRes]);
+
+  const heatOption = useMemo(() => {
+    if (!stabRes?.sharpe_matrix) return null;
+    const pts: any[] = [];
+    stabRes.x_values.forEach((_: any, ix: number) => {
+      stabRes.y_values.forEach((_: any, iy: number) => {
+        pts.push([ix, iy, stabRes.sharpe_matrix[ix][iy]]);
+      });
+    });
+    return {
+      tooltip: { position: "top" },
+      grid: { left: 50, right: 20, top: 15, bottom: 35 },
+      xAxis: { type: "category", data: stabRes.x_values.map(String), name: stabRes.param_x },
+      yAxis: { type: "category", data: stabRes.y_values.map(String), name: stabRes.param_y },
+      visualMap: { min: -2, max: 3, calculable: true, orient: "horizontal", left: "center", bottom: 0, inRange: { color: ["#7f1d1d", "#f59e0b", "#10b981"] } },
+      series: [{ type: "heatmap", data: pts, label: { show: true, color: "#0f172a" } }],
+    };
+  }, [stabRes]);
+
+  return (
+    <div className="stack-md">
+      <div className="panel-card">
+        <div className="row-between">
+          <h2>Statistical Validation & Anti-Overfitting Suite</h2>
+          <div className="row-gap">
+            <button type="button" className="btn-primary" disabled={!datasetId || busy} onClick={runFullVal}>
+              {busy ? "Validating..." : "Run Full Validation"}
+            </button>
+          </div>
+        </div>
+        {valRes && (
+          <div className="stack-sm">
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>GLOBAL TRIALS (EFF)</small><b>{valRes.trial_count} ({fmtNum(valRes.effective_trials, 1)})</b></div>
+              <div className="kpi-box"><small>PSR (SR=0)</small><b>{fmtNum(valRes.psr?.psr, 3)}</b></div>
+              <div className="kpi-box"><small>DEFLATED SHARPE (DSR)</small><b className={(valRes.dsr?.dsr ?? 0) < 0.8 ? "bad-txt" : "ok-txt"}>{fmtNum(valRes.dsr?.dsr, 3)}</b></div>
+              <div className="kpi-box"><small>MIN TRL (BARS)</small><b>{valRes.min_trl?.min_trl_bars ?? valRes.min_trl?.undefined_reason}</b></div>
+              <div className="kpi-box"><small>CSCV PBO</small><b className={(valRes.pbo?.pbo ?? 0) >= 0.4 ? "bad-txt" : "ok-txt"}>{valRes.pbo?.pbo !== undefined && valRes.pbo?.pbo !== null ? `${fmtNum(valRes.pbo.pbo * 100)}%` : "—"}</b></div>
+              <div className="kpi-box"><small>MC P95 MDD / RANDOM PCT</small><b>{fmtNum((valRes.monte_carlo?.block_bootstrap?.p95_max_drawdown ?? 0) * 100)}% / {fmtNum((valRes.monte_carlo?.random_entry_baseline?.actual_beats_percentile ?? 0) * 100)}%</b></div>
+            </div>
+            {(valRes.warnings || []).length > 0 && (
+              <div className="warn-banner">
+                <strong>Skepticism Warnings:</strong>{" "}
+                {valRes.warnings.map((w: any) => `[${w.severity}] ${w.code}: ${w.message}`).join(" | ")}
+              </div>
+            )}
+          </div>
+        )}
+        <div className="grid-2" style={{ marginTop: 10 }}>
+          <EChartBox title="Walk-Forward Stitched OOS Equity" option={wfOption} height={230} />
+          <EChartBox title={`Parameter Stability (${stabRes?.param_x || "x"} vs ${stabRes?.param_y || "y"}) · Plateau=${fmtNum(stabRes?.plateau_vs_spike_score)}`} option={heatOption} height={230} />
+        </div>
+        {valRes?.cost_and_delay_stress && (
+          <div className="grid-2" style={{ marginTop: 10 }}>
+            <VirtualGrid title="Transaction Cost Stress (1x..3x)" height={160} rows={valRes.cost_and_delay_stress.cost_stress || []} />
+            <VirtualGrid title="Execution Delay Stress (0..3 bars)" height={160} rows={valRes.cost_and_delay_stress.delay_stress || []} />
+          </div>
+        )}
+      </div>
+
+      <div className="panel-card">
+        <div className="row-between">
+          <h3>Final Holdout Governance Lock ({holdoutStatus?.holdout_used_badge || "LOCKED"})</h3>
+          <div className="row-gap">
+            <input value={reviewer} onChange={(e) => setReviewer(e.target.value)} placeholder="Reviewer" />
+            <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Unlock reason (>= 5 chars)" style={{ width: 220 }} />
+            <button type="button" disabled={!datasetId || reason.trim().length < 5} onClick={unlockHoldoutAction}>
+              Unlock Holdout (Logged)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function RiskStressPanel({
+  datasetId,
+  capital,
+  riskRes,
+  onRunRisk,
+  busy,
+}: {
+  datasetId: string;
+  capital: number;
+  riskRes: any;
+  onRunRisk: (weights: Record<string, number>, dd: number, mode: string) => Promise<void>;
+  busy: boolean;
+}) {
+  const [ddInput, setDdInput] = useState(0.08);
+  const [shortMode, setShortMode] = useState("LONG_ONLY");
+  const [sampleSym, setSampleSym] = useState("SYN_BANK_A");
+
+  const ablationOption = useMemo(() => {
+    const ab = riskRes?.ablation;
+    if (!ab) return null;
+    const keys = Object.keys(ab);
+    return {
+      tooltip: { trigger: "axis" },
+      grid: { left: 55, right: 20, top: 20, bottom: 75 },
+      xAxis: { type: "category", data: keys, axisLabel: { rotate: 28, fontSize: 10 } },
+      yAxis: { type: "value", splitLine: { lineStyle: { color: "#1e293b" } } },
+      series: [{ type: "bar", name: "Approved Gross Exposure", data: keys.map((k) => ab[k].gross_approved ?? 0), itemStyle: { color: "#ed956a" } }],
+    };
+  }, [riskRes]);
+
+  return (
+    <div className="stack-md">
+      <div className="panel-card">
+        <div className="row-between">
+          <h2>Independent Risk Gate, Tail Risk & Stress Scenarios</h2>
+          <div className="row-gap">
+            <label className="inline-num">Test DD <input type="number" step="0.02" value={ddInput} onChange={(e) => setDdInput(+e.target.value)} /></label>
+            <select value={shortMode} onChange={(e) => setShortMode(e.target.value)}>
+              <option value="LONG_ONLY">LONG_ONLY</option>
+              <option value="FUTURES">FUTURES</option>
+              <option value="INTRADAY">INTRADAY</option>
+            </select>
+            <input value={sampleSym} onChange={(e) => setSampleSym(e.target.value)} style={{ width: 120 }} />
+            <button
+              type="button"
+              className="btn-primary"
+              disabled={!datasetId || busy}
+              onClick={() => onRunRisk({ [sampleSym]: 0.45, SYN_IT_A: -0.25 }, ddInput, shortMode)}
+            >
+              {busy ? "Evaluating..." : "Run Risk & Stress Check"}
+            </button>
+          </div>
+        </div>
+        {!riskRes ? (
+          <p className="empty-state">Click Run Risk & Stress Check (or enter `RISK` / `STRESS` in command bar).</p>
+        ) : (
+          <div className="stack-sm">
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>CAPITAL</small><b>{fmtInr(capital)}</b></div>
+              <div className="kpi-box"><small>BUDGET MULTIPLIER</small><b>{fmtNum(riskRes.eval?.gate?.budget_multiplier)}x</b></div>
+              <div className="kpi-box"><small>APPROVED GROSS</small><b>{fmtNum((riskRes.eval?.gate?.gross_approved ?? 0) * 100)}%</b></div>
+              <div className="kpi-box"><small>HIST VaR 95 / CVaR</small><b>{fmtNum((riskRes.eval?.tail_risk?.historical?.var ?? 0) * 100)}% / {fmtNum((riskRes.eval?.tail_risk?.historical?.cvar_es ?? 0) * 100)}%</b></div>
+              <div className="kpi-box"><small>CF VaR 95 / DISAGREE</small><b>{fmtNum((riskRes.eval?.tail_risk?.cornish_fisher?.var ?? 0) * 100)}% / {fmtNum((riskRes.eval?.tail_risk?.model_disagreement_var ?? 0) * 100)}%</b></div>
+              <div className="kpi-box"><small>EVT VaR 95</small><b>{riskRes.eval?.tail_risk?.evt?.var ? `${fmtNum(riskRes.eval.tail_risk.evt.var * 100)}%` : riskRes.eval?.tail_risk?.evt_undefined_reason}</b></div>
+            </div>
+            <div className="grid-2">
+              <EChartBox title="Risk Control Layer Ablation (Gross Approved)" option={ablationOption} height={240} />
+              <VirtualGrid title="Hypothetical Stress Shocks" height={240} rows={riskRes.eval?.stress_scenarios?.hypothetical_scenarios || []} />
+            </div>
+            <VirtualGrid title="Historical Crisis Windows Availability" height={175} rows={riskRes.eval?.stress_scenarios?.historical_scenarios || []} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function CompareCombinePanel({
+  savedRuns,
+  onError,
+}: {
+  savedRuns: any[];
+  onError: (s: string) => void;
+}) {
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [policy, setPolicy] = useState("common_dates");
+  const [logScale, setLogScale] = useState(false);
+  const [cmpRes, setCmpRes] = useState<any>(null);
+  const [combMethod, setCombMethod] = useState("bayesian");
+  const [combRes, setCombRes] = useState<any>(null);
+  const [busy, setBusy] = useState(false);
+
+  const ids = selectedIds.length >= 2 ? selectedIds : savedRuns.slice(0, 3).map((r) => r.id);
+
+  async function runCompare() {
+    if (ids.length < 2) {
+      onError("Run at least 2 strategies first to compare.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await api("comparison/compare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_ids: ids, comparison_policy: policy }),
+      });
+      setCmpRes(r);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runCombineExplorer() {
+    if (ids.length < 2) {
+      onError("Need at least 2 runs for combination explorer.");
+      return;
+    }
+    setBusy(true);
+    try {
+      const r = await api("comparison/combine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ run_ids: ids, method: combMethod, n_trials_budget: 14 }),
+      });
+      setCombRes(r);
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const overlayOpt = useMemo(() => {
+    if (!cmpRes?.rebased_curves) return null;
+    const rids = cmpRes.run_ids as string[];
+    const dates = cmpRes.rebased_curves[rids[0]]?.map((x: any) => x.timestamp.slice(0, 10)) || [];
+    const colors = ["#fbbf24", "#34d399", "#38bdf8", "#f472b6", "#a78bfa"];
+    return {
+      tooltip: { trigger: "axis" },
+      legend: { data: rids.map((id) => id.slice(0, 8)), textStyle: { color: "#94a3b8" } },
+      grid: { left: 55, right: 20, top: 32, bottom: 32 },
+      xAxis: { type: "category", data: dates },
+      yAxis: { type: "value", scale: true, splitLine: { lineStyle: { color: "#1e293b" } } },
+      series: rids.map((rid, idx) => ({
+        type: "line",
+        name: rid.slice(0, 8),
+        showSymbol: false,
+        lineStyle: { color: colors[idx % colors.length], width: 2 },
+        data: cmpRes.rebased_curves[rid].map((p: any) => (logScale ? p.log_rebased : p.rebased_100)),
+      })),
+    };
+  }, [cmpRes, logScale]);
+
+  const corrOpt = useMemo(() => {
+    const cm = cmpRes?.correlation_matrix;
+    if (!cm) return null;
+    const keys = Object.keys(cm);
+    const dataPts: any[] = [];
+    keys.forEach((a, i) => keys.forEach((b, j) => dataPts.push([i, j, cm[a][b]])));
+    return {
+      tooltip: { position: "top" },
+      grid: { left: 75, right: 20, top: 20, bottom: 45 },
+      xAxis: { type: "category", data: keys.map((k) => k.slice(0, 8)) },
+      yAxis: { type: "category", data: keys.map((k) => k.slice(0, 8)) },
+      visualMap: { min: -1, max: 1, calculable: false, inRange: { color: ["#ef4444", "#1e293b", "#10b981"] } },
+      series: [{ type: "heatmap", data: dataPts, label: { show: true, color: "#f8fafc" } }],
+    };
+  }, [cmpRes]);
+
+  return (
+    <div className="stack-md">
+      <div className="panel-card">
+        <div className="row-between">
+          <h2>Comparison & Combination Workbench ({savedRuns.length} saved runs)</h2>
+          <div className="row-gap">
+            <select value={policy} onChange={(e) => setPolicy(e.target.value)}>
+              <option value="common_dates">common_dates</option>
+              <option value="strict_fail">strict_fail</option>
+              <option value="union_sparse_disclosure">union_sparse_disclosure</option>
+            </select>
+            <label className="inline-check">
+              <input type="checkbox" checked={logScale} onChange={(e) => setLogScale(e.target.checked)} /> Log Scale
+            </label>
+            <button type="button" className="btn-primary" disabled={busy || ids.length < 2} onClick={runCompare}>
+              Compare Runs
+            </button>
+          </div>
+        </div>
+        <div className="chip-row">
+          {savedRuns.slice(0, 12).map((r) => {
+            const checked = ids.includes(r.id);
+            return (
+              <label key={r.id} className="chip-check">
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={(e) => {
+                    if (e.target.checked) setSelectedIds([...new Set([...ids, r.id])]);
+                    else setSelectedIds(ids.filter((x) => x !== r.id));
+                  }}
+                />
+                {r.strategy} ({r.id.slice(0, 6)})
+              </label>
+            );
+          })}
+        </div>
+        {cmpRes?.incompatibilities?.length > 0 && (
+          <div className="warn-banner">Incompatibilities detected: {cmpRes.incompatibilities.join(" · ")}</div>
+        )}
+        <div className="grid-2" style={{ marginTop: 8 }}>
+          <EChartBox title="Rebased Equity Overlay (100 Base)" option={overlayOpt} height={240} />
+          <EChartBox title="Return Correlation Matrix" option={corrOpt} height={240} />
+        </div>
+        {cmpRes?.metrics_matrix && (
+          <VirtualGrid title="Metrics Comparison Matrix" height={180} rows={cmpRes.metrics_matrix} />
+        )}
+      </div>
+
+      <div className="panel-card">
+        <div className="row-between">
+          <h3>Shared-Capital Netted Combination Explorer</h3>
+          <div className="row-gap">
+            <select value={combMethod} onChange={(e) => setCombMethod(e.target.value)}>
+              {["equal", "risk_parity", "grid", "random", "bayesian"].map((m) => <option key={m}>{m}</option>)}
+            </select>
+            <button type="button" disabled={busy || ids.length < 2} onClick={runCombineExplorer}>Run Explorer</button>
+          </div>
+        </div>
+        {combRes && (
+          <div className="stack-sm">
+            {combRes.overfitting_warning && <div className="warn-banner">{combRes.overfitting_warning}</div>}
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>EVALUATED / GLOBAL TRIALS</small><b>{combRes.n_combinations_evaluated} / {combRes.global_trial_count}</b></div>
+              <div className="kpi-box"><small>BEST SHARPE / DSR</small><b>{fmtNum(combRes.best_combination?.metrics?.sharpe)} / {fmtNum(combRes.best_deflated_sharpe?.dsr, 3)}</b></div>
+              <div className="kpi-box"><small>NETTING TURNOVER SAVED</small><b>{fmtNum(combRes.best_combination?.metrics?.netting_turnover_savings_pct)}%</b></div>
+            </div>
+            <VirtualGrid
+              title="Pareto Frontier (Non-Dominated Return / Drawdown / Turnover)"
+              height={170}
+              rows={(combRes.pareto_frontier || []).map((p: any) => ({
+                weights: JSON.stringify(p.weights),
+                ...p.metrics,
+              }))}
+            />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function GovernanceICPanel({
+  datasetId,
+  strategy,
+  lastRunId,
+  lastValId,
+  onError,
+}: {
+  datasetId: string;
+  strategy: string;
+  lastRunId: string | null;
+  lastValId: string | null;
+  onError: (s: string) => void;
+}) {
+  const [dossiers, setDossiers] = useState<any[]>([]);
+  const [activeDossier, setActiveDossier] = useState<any>(null);
+  const [hypothesis, setHypothesis] = useState("Causal alpha hypothesis pre-registered before tuning.");
+  const [plannedTrials, setPlannedTrials] = useState(10);
+  const [icirInput, setIcirInput] = useState(0.65);
+  const [reviewer, setReviewer] = useState("PM_COMMITTEE");
+  const [role, setRole] = useState<"Researcher" | "Risk" | "PM">("PM");
+  const [targetStage, setTargetStage] = useState<"RESEARCH" | "INCUBATION" | "PILOT" | "SCALED">("INCUBATION");
+  const [meeting, setMeeting] = useState<any>(null);
+
+  async function refreshAll() {
+    try {
+      const [ds, mtg] = await Promise.all([api<any[]>("ic/dossiers"), api("ic/meeting")]);
+      setDossiers(ds);
+      setMeeting(mtg);
+      if (!activeDossier && ds.length) setActiveDossier(ds[0]);
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  async function createPreregAndDossier() {
+    try {
+      let prId: string | undefined;
+      if (datasetId) {
+        const pr = await api<any>("ic/preregistrations", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            strategy_id: strategy,
+            dataset_id: datasetId,
+            hypothesis,
+            success_criteria: { min_dsr: 0.8 },
+            planned_trials: plannedTrials,
+          }),
+        });
+        prId = pr.prereg_id;
+      }
+      const dos = await api<any>("ic/dossiers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          strategy_id: strategy,
+          run_id: lastRunId,
+          validation_report_id: lastValId,
+          prereg_id: prId,
+          icir: icirInput,
+        }),
+      });
+      setActiveDossier(dos);
+      await refreshAll();
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  async function promoteVerdict(verdict: "APPROVE" | "CONDITIONAL" | "REJECT") {
+    if (!activeDossier) return;
+    try {
+      await api("ic/decisions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dossier_id: activeDossier.dossier_id,
+          target_stage: verdict === "APPROVE" ? targetStage : activeDossier.stage,
+          verdict,
+          reviewer_role: role,
+          reviewer,
+          notes: `IC review verdict=${verdict} for ${activeDossier.strategy_id}`,
+        }),
+      });
+      await refreshAll();
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  return (
+    <div className="stack-md">
+      <div className="panel-card">
+        <div className="row-between">
+          <h2>Investment Committee Governance (PAPER ONLY)</h2>
+          <div className="row-gap">
+            <button type="button" onClick={refreshAll}>Refresh IC Registry</button>
+            <button type="button" className="btn-primary" onClick={createPreregAndDossier}>
+              Pre-Register & Generate Dossier ({strategy})
+            </button>
+          </div>
+        </div>
+        <div className="grid-3">
+          <label>Hypothesis Pre-Reg <input value={hypothesis} onChange={(e) => setHypothesis(e.target.value)} /></label>
+          <label>Planned Trial Budget <input type="number" value={plannedTrials} onChange={(e) => setPlannedTrials(+e.target.value)} /></label>
+          <label>Observed ICIR <input type="number" step="0.05" value={icirInput} onChange={(e) => setIcirInput(+e.target.value)} /></label>
+        </div>
+
+        {activeDossier && (
+          <div className="stack-sm" style={{ marginTop: 10 }}>
+            <div className="kpi-strip">
+              <div className="kpi-box"><small>DOSSIER / STRATEGY</small><b>{activeDossier.dossier_id} · {activeDossier.strategy_id}</b></div>
+              <div className="kpi-box"><small>STAGE (PAPER)</small><b>{activeDossier.stage}</b></div>
+              <div className="kpi-box"><small>SCORECARD</small><b>{fmtNum(activeDossier.scorecard?.total_score)} / 100</b></div>
+              <div className="kpi-box"><small>MISSING EVIDENCE (=0 PTS)</small><b>{(activeDossier.scorecard?.missing_evidence || []).length} fields</b></div>
+            </div>
+            {(activeDossier.scorecard?.hard_blocks || []).length > 0 && (
+              <div className="warn-banner">
+                <strong>PROMOTION HARD BLOCKS:</strong> {activeDossier.scorecard.hard_blocks.join(" · ")}
+              </div>
+            )}
+            <div className="row-between">
+              <div className="row-gap">
+                <select value={role} onChange={(e) => setRole(e.target.value as any)}>
+                  <option>Researcher</option><option>Risk</option><option>PM</option>
+                </select>
+                <input value={reviewer} onChange={(e) => setReviewer(e.target.value)} style={{ width: 130 }} />
+                <select value={targetStage} onChange={(e) => setTargetStage(e.target.value as any)}>
+                  <option>INCUBATION</option><option>PILOT</option><option>SCALED</option>
+                </select>
+                <button type="button" onClick={() => promoteVerdict("APPROVE")}>Approve Promotion</button>
+                <button type="button" onClick={() => promoteVerdict("CONDITIONAL")}>Log Conditional</button>
+              </div>
+              <div className="row-gap">
+                <a className="btn-link" href={`/api/ic/dossiers/${activeDossier.dossier_id}/memo?format=html`} target="_blank" rel="noreferrer">
+                  Open HTML Memo ↗
+                </a>
+                <a className="btn-link" href={`/api/ic/dossiers/${activeDossier.dossier_id}/memo?format=pdf`} download={`ic_memo_${activeDossier.dossier_id}.pdf`}>
+                  Export PDF Memo ↓
+                </a>
+              </div>
+            </div>
+            <VirtualGrid
+              title="Scorecard Criteria Breakdown"
+              height={200}
+              rows={Object.entries(activeDossier.scorecard?.breakdown || {}).map(([k, v]: [string, any]) => ({
+                criterion: k,
+                weight: v.weight,
+                normalized: v.normalized_score,
+                weighted_points: v.weighted_points,
+              }))}
+            />
+          </div>
+        )}
+      </div>
+
+      {meeting?.ranked_candidates?.length > 0 && (
+        <div className="panel-card">
+          <VirtualGrid
+            title="IC Meeting Ranked Candidates"
+            height={180}
+            rows={meeting.ranked_candidates}
+            onSelectRow={(row) => {
+              const found = dossiers.find((d) => d.dossier_id === row.dossier_id);
+              if (found) setActiveDossier(found);
+            }}
+          />
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function DataRegistryPanel({
+  activeDataset,
+  onError,
+}: {
+  activeDataset: Dataset | undefined;
+  onError: (s: string) => void;
+}) {
+  const [caps, setCaps] = useState<any[]>([]);
+  const [cals, setCals] = useState<any[]>([]);
+  const [fees, setFees] = useState<any[]>([]);
+
+  async function refreshRegistries() {
+    try {
+      const [c, cl, fm] = await Promise.all([
+        api<{ capabilities: any[] }>("capabilities"),
+        api<{ calendars: any[] }>("calendars"),
+        api<{ schedules: any[] }>("cost-models"),
+      ]);
+      setCaps(c.capabilities || []);
+      setCals(cl.calendars || []);
+      setFees(fm.schedules || []);
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  return (
+    <div className="stack-md">
+      <div className="panel-card">
+        <div className="row-between">
+          <h2>Data Quality, Calendar Registry & Fee Schedules</h2>
+          <button type="button" className="btn-primary" onClick={refreshRegistries}>Load Registries</button>
+        </div>
+        {activeDataset && (
+          <div className="kpi-strip">
+            <div className="kpi-box"><small>DATASET</small><b>{activeDataset.name}</b></div>
+            <div className="kpi-box"><small>ROWS / SYMBOLS</small><b>{activeDataset.rows} / {activeDataset.symbols.length}</b></div>
+            <div className="kpi-box"><small>CALENDAR STATE</small><b>{activeDataset.quality?.calendar_state || "UNVERIFIED"}</b></div>
+            <div className="kpi-box"><small>GAPS / DUPLICATES / OUTLIERS</small><b>{activeDataset.quality?.gaps ?? 0} / {activeDataset.quality?.duplicate_keys ?? 0} / {activeDataset.quality?.outliers ?? 0}</b></div>
+          </div>
+        )}
+        <div className="grid-2" style={{ marginTop: 10 }}>
+          <VirtualGrid title="Dataset Capability Matrix" height={200} rows={caps} />
+          <VirtualGrid title="Versioned NSE Calendars" height={200} rows={cals} />
+        </div>
+        <div style={{ marginTop: 10 }}>
+          <VirtualGrid
+            title="Versioned Fee Schedules & Cost Modes"
+            height={170}
+            rows={fees}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,1046 +1,1344 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
-import * as echarts from "echarts";
-import {
-  useReactTable,
-  getCoreRowModel,
-  getSortedRowModel,
-  flexRender,
-  ColumnDef,
-  SortingState,
-} from "@tanstack/react-table";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import "./style.css";
+import { api, downloadText, fmtInr, fmtNum, Row } from "./api";
+import { EChartBox } from "./components/EChartBox";
+import { VirtualGrid } from "./components/VirtualGrid";
+import { CsvImporter, Dataset, UpstoxFeed } from "./components/DataFeeds";
+import {
+  CompareCombinePanel,
+  DataRegistryPanel,
+  GovernanceICPanel,
+  PortfolioRiskPanel,
+  RiskStressPanel,
+  SignalLabPanel,
+  ValidationPanel,
+} from "./components/TerminalPanels";
 
-type Dataset = {
-  id: string;
+type StrategyCatalogItem = {
+  strategy_id: string;
   name: string;
-  symbols: string[];
-  synthetic: boolean;
-  rows: number;
-  adjustment: string;
-  has_actions?: boolean;
-  quality: Record<string, string | number>;
+  version: string;
+  hypothesis: string;
+  economic_rationale: string;
+  formulas: string;
+  required_datasets: string[];
+  output_type: string;
+  available: boolean;
+  data_status: string;
+  search_space?: Record<string, any>;
 };
-type Row = Record<string, string | number | null>;
-type Run = {
-  id: string;
-  config: {
-    dataset: string;
-    symbol: string | null;
-    strategy: string;
-    params: { fast: number; slow: number };
-  };
-  synthetic: boolean;
-  ledger: Row[];
-  fills: Row[];
-  actions: Row[];
-  metrics: Record<string, number>;
-  trial_count?: number;
-  members?: {
-    symbol: string;
-    id: string;
-    bars: number;
-    fills: number;
-    gross_pnl: number;
-  }[];
-  fill_count?: number;
+
+type TerminalStore = {
+  activeRun: any | null;
+  setActiveRun: (r: any) => void;
 };
-const useDesk = create<{ run: Run | null; setRun: (r: Run) => void }>(
-  (set) => ({ run: null, setRun: (run) => set({ run }) }),
-);
-const fmt = (n: number) =>
-  n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
-async function api(path: string, options?: RequestInit) {
-  const res = await fetch("/api/" + path, options);
-  const body = await res.json();
-  if (!res.ok)
-    throw Error(
-      typeof body.detail === "string"
-        ? body.detail
-        : JSON.stringify(body.detail),
-    );
-  return body;
-}
-function Grid({ rows, select }: { rows: Row[]; select: (n: number) => void }) {
-  const parent = useRef<HTMLDivElement>(null);
-  const [sorting, setSorting] = useState<SortingState>([]);
-  const cols = React.useMemo<ColumnDef<Row>[]>(
-    () =>
-      Object.keys(rows[0] || {}).map((k) => ({
-        accessorKey: k,
-        header: k,
-        cell: (ctx) => {
-          const value = ctx.getValue();
-          return typeof value === "number" ? fmt(value) : String(value ?? "—");
-        },
-      })),
-    [rows],
+
+const useTerminalStore = create<TerminalStore>((set) => ({
+  activeRun: null,
+  setActiveRun: (activeRun) => set({ activeRun }),
+}));
+
+const TABS = [
+  { id: "backtest", key: "F1", label: "F1 Backtest & Chart" },
+  { id: "signals", key: "F2", label: "F2 Signal Lab" },
+  { id: "portfolio", key: "F3", label: "F3 Portfolio & Factor" },
+  { id: "validation", key: "F4", label: "F4 Validation & MC" },
+  { id: "risk", key: "F5", label: "F5 Risk & Stress" },
+  { id: "compare", key: "F6", label: "F6 Compare & Combine" },
+  { id: "ic", key: "F7", label: "F7 IC Governance" },
+  { id: "data", key: "F8", label: "F8 Data & Calendars" },
+] as const;
+
+type TabId = (typeof TABS)[number]["id"];
+
+const COMMAND_HINTS = [
+  "BT S03",
+  "BT S01",
+  "BT S19",
+  "BT MA",
+  "IC S02",
+  "IC S19",
+  "OPT cost_aware",
+  "OPT hrp",
+  "WF S13",
+  "CMP ALL",
+  "RISK",
+  "STRESS",
+  "DOSSIER S03",
+  "MEMO",
+];
+
+function TerminalApp() {
+  const { activeRun, setActiveRun } = useTerminalStore();
+
+  // Workspace datasets, strategies & runs
+  const [datasets, setDatasets] = useState<Dataset[]>([]);
+  const [datasetId, setDatasetId] = useState("");
+  const [includeSynthList, setIncludeSynthList] = useState(true);
+  const [strategies, setStrategies] = useState<StrategyCatalogItem[]>([]);
+  const [baselines, setBaselines] = useState<string[]>(["MA crossover", "Channel breakout", "Channel reversal"]);
+  const [taxonomy, setTaxonomy] = useState<{ sector: string; industries: string[] }[]>([]);
+  const [savedRuns, setSavedRuns] = useState<any[]>([]);
+
+  // Explorer selection state
+  const [scopeType, setScopeType] = useState("ALL_DATASET");
+  const [symSearch, setSymSearch] = useState("");
+  const [selectedSymbol, setSelectedSymbol] = useState("");
+  const [selectedStrategies, setSelectedStrategies] = useState<string[]>(["MA crossover"]);
+  const [primaryStrategy, setPrimaryStrategy] = useState("MA crossover");
+
+  // Strategy & Execution Parameters (Right Panel)
+  const [fast, setFast] = useState(5);
+  const [slow, setSlow] = useState(20);
+  const [customParamsJson, setCustomParamsJson] = useState("{}");
+  const [capital, setCapital] = useState(100000);
+  const [adjusted, setAdjusted] = useState(false);
+  const [execMode, setExecMode] = useState<"vectorised" | "event">("vectorised");
+  const [costModel, setCostModel] = useState("india_delivery");
+  const [costMode, setCostMode] = useState("ILLUSTRATIVE");
+  const [slipModel, setSlipModel] = useState("none");
+  const [slipBps, setSlipBps] = useState(0);
+  const [shortPolicy, setShortPolicy] = useState<"LONG_ONLY" | "INTRADAY" | "FUTURES">("LONG_ONLY");
+  const [delayBars, setDelayBars] = useState(0);
+  const [respectHoldout, setRespectHoldout] = useState(false);
+  const [lakhCrore, setLakhCrore] = useState(false);
+
+  // Navigation, Layout, Command Bar & Async Console state
+  const [activeTab, setActiveTab] = useState<TabId>("backtest");
+  const [chartView, setChartView] = useState<"Equity" | "Drawdown" | "Price">("Equity");
+  const [eqLogScale, setEqLogScale] = useState(false);
+  const [focusBar, setFocusBar] = useState<number | null>(null);
+  const [bottomTab, setBottomTab] = useState<"blotter" | "jobs" | "risk" | "trials" | "journal" | "workspaces">("blotter");
+  const [maximizeCenter, setMaximizeCenter] = useState(false);
+  const [leftW, setLeftW] = useState(275);
+  const [rightW, setRightW] = useState(265);
+  const [bottomH, setBottomH] = useState(225);
+
+  const [cmdText, setCmdText] = useState("");
+  const [cmdHistory, setCmdHistory] = useState<string[]>([]);
+  const [cmdHistIdx, setCmdHistIdx] = useState(-1);
+  const [showSuggest, setShowSuggest] = useState(false);
+  const cmdRef = useRef<HTMLInputElement>(null);
+
+  // Data outputs across panels
+  const [sigLab, setSigLab] = useState<any>(null);
+  const [valRes, setValRes] = useState<any>(null);
+  const [riskRes, setRiskRes] = useState<any>(null);
+  const [trialLog, setTrialLog] = useState<any>({ total_attempts: 0, effective_distinct_configs: 0, items: [] });
+  const [activeJobs, setActiveJobs] = useState<any[]>([]);
+  const [journal, setJournal] = useState<any[]>([]);
+  const [journalSearch, setJournalSearch] = useState("");
+  const [newNoteTitle, setNewNoteTitle] = useState("");
+  const [newNoteBody, setNewNoteBody] = useState("");
+  const [workspaces, setWorkspaces] = useState<any[]>([]);
+  const [wsName, setWsName] = useState("Default Terminal");
+
+  const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState("");
+  const [holdoutBadge, setHoldoutBadge] = useState("HOLDOUT LOCKED");
+  const [synSeed, setSynSeed] = useState(42);
+  const [synMode, setSynMode] = useState("planted_trend");
+
+  const activeDs = useMemo(() => datasets.find((d) => d.id === datasetId), [datasets, datasetId]);
+  const activeStratMeta = useMemo(
+    () => strategies.find((s) => s.strategy_id === primaryStrategy),
+    [strategies, primaryStrategy],
   );
-  const table = useReactTable({
-    data: rows,
-    columns: cols,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
-    state: { sorting },
-    onSortingChange: setSorting,
-  });
-  const ordered = table.getRowModel().rows;
-  const virtual = useVirtualizer({
-    count: ordered.length,
-    getScrollElement: () => parent.current,
-    estimateSize: () => 29,
-    overscan: 8,
-  });
-  const items = virtual.getVirtualItems();
-  return (
-    <div className="gridbox" ref={parent}>
-      <table>
-        <thead>
-          <tr>
-            {table.getFlatHeaders().map((h) => (
-              <th key={h.id}>
-                <button onClick={h.column.getToggleSortingHandler()}>
-                  {h.id}{" "}
-                  {h.column.getIsSorted() === "desc"
-                    ? "↓"
-                    : h.column.getIsSorted() === "asc"
-                      ? "↑"
-                      : ""}
-                </button>
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody>
-          <tr style={{ height: items[0]?.start ?? 0 }} />
-          {items.map((i) => {
-            const r = ordered[i.index];
-            return (
-              <tr
-                key={r.id}
-                onClick={() =>
-                  select(Number(r.original.fill_bar ?? r.original.bar))
-                }
-              >
-                {r.getVisibleCells().map((c) => (
-                  <td key={c.id}>
-                    {flexRender(c.column.columnDef.cell, c.getContext())}
-                  </td>
-                ))}
-              </tr>
-            );
-          })}
-          <tr
-            style={{
-              height: virtual.getTotalSize() - (items.at(-1)?.end ?? 0),
-            }}
-          />
-        </tbody>
-      </table>
-      {!rows.length && <p>No fills for these parameters.</p>}
-    </div>
-  );
-}
-function Chart({
-  run,
-  bar,
-  view,
-}: {
-  run: Run;
-  bar: number | null;
-  view: string;
-}) {
-  const div = useRef<HTMLDivElement>(null),
-    chart = useRef<echarts.ECharts>();
+
+  async function refreshInitial() {
+    try {
+      const [dsRes, taxRes, trRes, runsRes, jRes, wsRes] = await Promise.all([
+        api<Dataset[]>(`datasets?include_synthetic=${includeSynthList}`),
+        api<{ sectors: { sector: string; industries: string[] }[] }>("taxonomy"),
+        api<any>("trials"),
+        api<any[]>("runs"),
+        api<any[]>("ic/journal"),
+        api<any[]>("workspaces"),
+      ]);
+      setDatasets(Array.isArray(dsRes) ? dsRes : []);
+      setTaxonomy(Array.isArray(taxRes?.sectors) ? taxRes.sectors : []);
+      setTrialLog(trRes || { total_attempts: 0, effective_distinct_configs: 0, items: [] });
+      setSavedRuns(Array.isArray(runsRes) ? runsRes : []);
+      setJournal(Array.isArray(jRes) ? jRes : []);
+      setWorkspaces(Array.isArray(wsRes) ? wsRes : []);
+      if (!datasetId && dsRes.length) {
+        selectDataset(dsRes[0]);
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }
+
+  async function refreshStrategiesCatalog(dsId: string, modeVal = shortPolicy) {
+    try {
+      const q = dsId ? `?dataset_id=${dsId}&position_mode=${modeVal}` : `?position_mode=${modeVal}`;
+      const res = await api<{ strategies: StrategyCatalogItem[]; baseline_strategies: string[] }>(`strategies${q}`);
+      setStrategies(res.strategies || []);
+      setBaselines(res.baseline_strategies || baselines);
+    } catch {
+      // Ignore transient catalog lookup errors before dataset exists
+    }
+  }
+
   useEffect(() => {
-    const instance = echarts.init(div.current!, undefined, {
-      renderer: "canvas",
+    refreshInitial();
+  }, [includeSynthList]);
+
+  useEffect(() => {
+    refreshStrategiesCatalog(datasetId, shortPolicy);
+    if (datasetId) {
+      api<any>(`validation/holdout/${datasetId}`)
+        .then((hs) => setHoldoutBadge(hs.holdout_used_badge || "HOLDOUT LOCKED"))
+        .catch(() => setHoldoutBadge("HOLDOUT LOCKED"));
+    }
+  }, [datasetId, shortPolicy]);
+
+  // Function keys + Ctrl+K global navigation
+  useEffect(() => {
+    function onKey(e: KeyboardEvent) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        cmdRef.current?.focus();
+        return;
+      }
+      const fTab = TABS.find((t) => t.key === e.key);
+      if (fTab) {
+        e.preventDefault();
+        setActiveTab(fTab.id);
+      }
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Poll active background jobs while any job is queued/running
+  useEffect(() => {
+    const running = activeJobs.filter((j) => j.status === "queued" || j.status === "running");
+    if (!running.length) return;
+    const t = setInterval(async () => {
+      const updated = await Promise.all(
+        activeJobs.map(async (j) => {
+          if (j.status === "succeeded" || j.status === "failed" || j.status === "cancelled") return j;
+          try {
+            return await api<any>(`jobs/${j.job_id}`);
+          } catch {
+            return j;
+          }
+        }),
+      );
+      setActiveJobs(updated);
+      const newlyDone = updated.find((u, i) => u.status === "succeeded" && activeJobs[i].status !== "succeeded" && u.result_id);
+      if (newlyDone) {
+        try {
+          const r = await api<any>(`runs/${newlyDone.result_id}`);
+          setActiveRun(r);
+          setSavedRuns(await api<any[]>("runs"));
+          setTrialLog(await api<any>("trials"));
+        } catch {
+          // ignore
+        }
+      }
+    }, 600);
+    return () => clearInterval(t);
+  }, [activeJobs]);
+
+  function selectDataset(d: Dataset) {
+    setDatasetId(d.id);
+    setAdjusted(!!d.has_actions);
+    setSelectedSymbol("");
+    setSigLab(null);
+    setValRes(null);
+    setErrorMsg("");
+  }
+
+  function parsedParams(): Record<string, any> {
+    if (primaryStrategy.startsWith("S")) {
+      try {
+        return JSON.parse(customParamsJson || "{}");
+      } catch {
+        throw new Error("Invalid JSON in Strategy Parameters override");
+      }
+    }
+    return { fast, slow };
+  }
+
+  async function executeBacktest(stratOverride?: string, symOverride?: string) {
+    if (!datasetId) {
+      setErrorMsg("Select or load a dataset first.");
+      return;
+    }
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const st = stratOverride || primaryStrategy;
+      const pObj = st === primaryStrategy ? parsedParams() : st.startsWith("S") ? {} : { fast, slow };
+      const body = {
+        dataset: datasetId,
+        symbol: symOverride !== undefined ? symOverride || null : selectedSymbol || null,
+        strategy: st,
+        adjusted,
+        mode: execMode,
+        params: pObj,
+        capital,
+        cost_model: costModel,
+        cost_mode: costMode,
+        slippage_model: slipModel,
+        slippage_bps: slipBps,
+        delay_bars: delayBars,
+        short_leg_policy: shortPolicy,
+        respect_holdout: respectHoldout,
+        include_analytics: true,
+      };
+      const res = await api<any>("runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      setActiveRun(res);
+      setFocusBar(null);
+      setChartView(res.members ? "Equity" : "Price");
+      setActiveTab("backtest");
+      const [tr, sr] = await Promise.all([api<any>("trials"), api<any[]>("runs")]);
+      setTrialLog(tr);
+      setSavedRuns(sr);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function enqueueBackgroundRun() {
+    if (!datasetId) return;
+    try {
+      const job = await api<any>("jobs/runs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: datasetId,
+          symbol: selectedSymbol || null,
+          strategy: primaryStrategy,
+          adjusted,
+          mode: execMode,
+          params: parsedParams(),
+          capital,
+          cost_model: costModel,
+          short_leg_policy: shortPolicy,
+          include_analytics: true,
+        }),
+      });
+      setActiveJobs((prev) => [job, ...prev]);
+      setBottomTab("jobs");
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }
+
+  async function cancelJobAction(jobId: string) {
+    try {
+      const res = await api<any>(`jobs/${jobId}/cancel`, { method: "POST" });
+      setActiveJobs((prev) => prev.map((j) => (j.job_id === jobId ? res : j)));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }
+
+  async function generateSyntheticDemo() {
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const ds = await api<Dataset>("datasets/synthetic", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ seed: synSeed, periods: 140, mode: synMode }),
+      });
+      const dsList = await api<Dataset[]>("datasets?include_synthetic=true");
+      setDatasets(dsList);
+      selectDataset(ds);
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runSignalDiagnostics(preproc: string[], stratOverride?: string) {
+    if (!datasetId) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const st = stratOverride || primaryStrategy;
+      const r = await api("research/diagnostics", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          dataset: datasetId,
+          strategy: st,
+          params: st === primaryStrategy ? parsedParams() : {},
+          symbol: selectedSymbol || null,
+          preprocessing: preproc,
+          horizons: [1, 2, 5, 10, 20],
+        }),
+      });
+      setSigLab(r);
+      setActiveTab("signals");
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runRiskCheck(weights: Record<string, number>, dd: number, modeVal: string) {
+    if (!datasetId) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      const payload = {
+        dataset: datasetId,
+        proposed_weights: weights,
+        capital,
+        drawdown: dd,
+        short_leg_policy: modeVal,
+      };
+      const [ev, ab] = await Promise.all([
+        api("risk/evaluate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+        api("risk/layer-ablation", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) }),
+      ]);
+      setRiskRes({ eval: ev, ablation: ab.ablation });
+      setActiveTab("risk");
+      setBottomTab("risk");
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function runMultiStrategyBatch() {
+    if (!datasetId || !selectedStrategies.length) return;
+    setBusy(true);
+    setErrorMsg("");
+    try {
+      for (const st of selectedStrategies) {
+        await api("runs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            dataset: datasetId,
+            symbol: selectedSymbol || null,
+            strategy: st,
+            params: st.startsWith("S") ? {} : { fast, slow },
+            capital,
+            cost_model: costModel,
+            short_leg_policy: shortPolicy,
+            include_analytics: true,
+          }),
+        });
+      }
+      setSavedRuns(await api<any[]>("runs"));
+      setTrialLog(await api<any>("trials"));
+      setActiveTab("compare");
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Bloomberg command grammar parser -> actual actions
+  async function executeCommand(rawCmd: string) {
+    const clean = rawCmd.trim();
+    if (!clean) return;
+    setCmdHistory((prev) => [clean, ...prev.slice(0, 30)]);
+    setCmdHistIdx(-1);
+    setShowSuggest(false);
+
+    const parts = clean.split(/\s+/);
+    const verb = parts[0].toUpperCase();
+    const arg1 = parts[1] || "";
+    const arg2 = parts[2] || "";
+
+    try {
+      if (verb === "BT") {
+        const strat = arg1.toUpperCase() === "MA" ? "MA crossover" : arg1 || primaryStrategy;
+        setPrimaryStrategy(strat);
+        await executeBacktest(strat, arg2 || undefined);
+      } else if (verb === "IC") {
+        const strat = arg1 || primaryStrategy;
+        setPrimaryStrategy(strat);
+        await runSignalDiagnostics(["winsorise", "z_score"], strat);
+      } else if (verb === "OPT") {
+        setActiveTab("portfolio");
+      } else if (verb === "WF") {
+        setActiveTab("validation");
+      } else if (verb === "CMP") {
+        setActiveTab("compare");
+      } else if (verb === "RISK" || verb === "STRESS") {
+        const defaultW = Object.fromEntries((activeDs?.symbols || []).slice(0, 3).map((s) => [s, 0.3]));
+        await runRiskCheck(defaultW, 0.08, shortPolicy);
+      } else if (verb === "DOSSIER" || verb === "MEMO") {
+        if (arg1) setPrimaryStrategy(arg1);
+        setActiveTab("ic");
+      } else {
+        throw new Error(`Unknown command "${clean}". Try: BT S03, IC S19, OPT, WF, CMP, RISK, DOSSIER S03, MEMO.`);
+      }
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }
+
+  async function saveWorkspaceAction() {
+    try {
+      const ws = await api("workspaces", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name: wsName,
+          layout: { leftW, rightW, bottomH, activeTab, lakhCrore },
+          state: { datasetId, selectedSymbol, primaryStrategy, activeRunId: activeRun?.id },
+          notes: "Saved from terminal layout",
+        }),
+      });
+      setWorkspaces(await api<any[]>("workspaces"));
+      setBottomTab("workspaces");
+      if (!ws.workspace_id) setErrorMsg("Workspace save failed");
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }
+
+  async function addJournalNote() {
+    if (!newNoteTitle.trim() || !newNoteBody.trim()) return;
+    try {
+      await api("ic/journal", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: newNoteTitle,
+          body: newNoteBody,
+          strategy_id: primaryStrategy,
+          run_ids: activeRun ? [activeRun.id] : [],
+          tags: ["terminal_note"],
+        }),
+      });
+      setNewNoteTitle("");
+      setNewNoteBody("");
+      setJournal(await api<any[]>(`ic/journal?q=${encodeURIComponent(journalSearch)}`));
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  }
+
+  // Candlestick + BUY/SELL markers or Equity/Drawdown chart builder for F1
+  const mainChartOption = useMemo(() => {
+    if (!activeRun?.ledger?.length) return null;
+    const rows: Row[] = activeRun.ledger;
+    const dates = rows.map((r) => String(r.timestamp));
+
+    if (chartView === "Price" && !activeRun.members && rows[0]?.open !== undefined) {
+      const fills: Row[] = activeRun.fills || [];
+      const markPoints = fills.map((f) => ({
+        name: String(f.side),
+        coord: [Number(f.fill_bar), Number(f.execution_price ?? f.price)],
+        value: `${f.side} ${f.quantity}`,
+        itemStyle: { color: f.side === "BUY" ? "#34d399" : "#f87171" },
+      }));
+      return {
+        tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
+        grid: { left: 68, right: 20, top: 24, bottom: 56 },
+        xAxis: { type: "category", data: dates, axisLabel: { formatter: (s: string) => s.slice(0, 10) } },
+        yAxis: { type: "value", scale: true, splitLine: { lineStyle: { color: "#1e293b" } } },
+        dataZoom: [{ type: "inside" }, { type: "slider", height: 15, bottom: 6 }],
+        series: [
+          {
+            type: "candlestick",
+            name: "OHLC",
+            data: rows.map((r) => [r.open, r.close, r.low, r.high]),
+            itemStyle: { color: "#10b981", color0: "#ef4444", borderColor: "#10b981", borderColor0: "#ef4444" },
+            markPoint: { data: markPoints, symbolSize: 36 },
+          },
+        ],
+      };
+    }
+
+    const eqVals = rows.map((r) => {
+      const val = Number(r.equity);
+      return eqLogScale ? Math.log(Math.max(val, 1)) : val;
     });
-    chart.current = instance;
-    const rows = run.ledger,
-      dates = rows.map((r) => String(r.timestamp));
-    const line = (name: string, key: string, color: string) => ({
-      type: "line",
-      name,
-      data: rows.map((r) => r[key]),
-      showSymbol: false,
-      lineStyle: { color, width: 2 },
-      itemStyle: { color },
-    });
-    const series =
-      view === "Price"
-        ? [
-            {
-              type: "candlestick",
-              name: "OHLC",
-              data: rows.map((r) => [r.open, r.close, r.low, r.high]),
-              itemStyle: {
-                color: "#55d5ac",
-                color0: "#ef8184",
-                borderColor: "#55d5ac",
-                borderColor0: "#ef8184",
-              },
-              markPoint: {
-                symbolSize: 22,
-                data: run.fills.map((f) => ({
-                  coord: [String(f.timestamp), f.price],
-                  value: f.side === "BUY" ? "B" : "S",
-                  itemStyle: {
-                    color: f.side === "BUY" ? "#75e6b2" : "#ffa266",
-                  },
-                })),
-              },
-            },
-            line(
-              run.config.strategy === "MA crossover" ? "Fast MA" : "Prior low",
-              "fast",
-              "#ffc168",
-            ),
-            line(
-              run.config.strategy === "MA crossover" ? "Slow MA" : "Prior high",
-              "slow",
-              "#80a8f1",
-            ),
-          ]
-        : [
-            line(
-              view,
-              view === "Equity" ? "equity" : "drawdown",
-              view === "Equity" ? "#63d4bf" : "#ed956a",
-            ),
-          ];
-    instance.setOption({
-      animation: false,
-      backgroundColor: "transparent",
-      textStyle: { color: "#bac5cb" },
-      grid: { left: 78, right: 22, top: 20, bottom: 64 },
+    const ddVals = rows.map((r) => Number(r.drawdown ?? 0) * 100);
+    return {
       tooltip: { trigger: "axis", axisPointer: { type: "cross" } },
-      xAxis: {
-        type: "category",
-        data: dates,
-        axisLabel: { formatter: (s: string) => s.slice(0, 10) },
-      },
+      grid: { left: 74, right: 20, top: 24, bottom: 56 },
+      xAxis: { type: "category", data: dates, axisLabel: { formatter: (s: string) => s.slice(0, 10) } },
       yAxis: {
         type: "value",
         scale: true,
         axisLabel: {
-          formatter: (n: number) =>
-            view === "Drawdown" ? fmt(n * 100) + "%" : fmt(n),
+          formatter: (v: number) =>
+            chartView === "Drawdown" ? `${v.toFixed(1)}%` : eqLogScale ? v.toFixed(2) : fmtNum(v, 0),
         },
-        splitLine: { lineStyle: { color: "#253039" } },
+        splitLine: { lineStyle: { color: "#1e293b" } },
       },
-      dataZoom: [{ type: "inside" }, { type: "slider", height: 16, bottom: 8 }],
-      series,
-    });
-    const observer = new ResizeObserver(() => instance.resize());
-    observer.observe(div.current!);
-    return () => {
-      observer.disconnect();
-      instance.dispose();
+      dataZoom: [{ type: "inside" }, { type: "slider", height: 15, bottom: 6 }],
+      series: [
+        {
+          type: "line",
+          name: chartView === "Drawdown" ? "Drawdown %" : eqLogScale ? "Log Equity" : "Equity",
+          data: chartView === "Drawdown" ? ddVals : eqVals,
+          showSymbol: false,
+          lineStyle: { color: chartView === "Drawdown" ? "#f87171" : "#34d399", width: 2 },
+          areaStyle: chartView === "Drawdown" ? { color: "rgba(248,113,113,0.18)" } : { color: "rgba(52,211,153,0.10)" },
+        },
+      ],
     };
-  }, [run, view]);
-  useEffect(() => {
-    if (bar !== null) {
-      const c = chart.current;
-      c?.dispatchAction({
-        type: "dataZoom",
-        startValue: Math.max(0, bar - 12),
-        endValue: Math.min(run.ledger.length - 1, bar + 12),
-      });
-      c?.dispatchAction({ type: "showTip", seriesIndex: 0, dataIndex: bar });
-    }
-  }, [bar, view, run]);
-  return <div className="chart" ref={div} />;
-}
-const fields = [
-  "timestamp",
-  "symbol",
-  "open",
-  "high",
-  "low",
-  "close",
-  "volume",
-  "bid",
-  "ask",
-  "oi",
-  "share_multiplier",
-  "dividend",
-];
-function Importer({
-  done,
-  fail,
-}: {
-  done: (d: Dataset) => void;
-  fail: (s: string) => void;
-}) {
-  const [file, setFile] = useState<File>(),
-    [calendar, setCalendar] = useState<File>(),
-    [cols, setCols] = useState<string[]>([]),
-    [sample, setSample] = useState<Row[]>([]),
-    [map, setMap] = useState<Record<string, string>>({}),
-    [adj, setAdj] = useState("unknown"),
-    [synthetic, setSynthetic] = useState(false);
-  async function choose(f?: File) {
-    if (!f) return;
-    setCols([]);
-    setFile(f);
-    const form = new FormData();
-    form.append("file", f);
-    try {
-      const p = await api("preview", { method: "POST", body: form });
-      setCols(p.columns);
-      setSample(p.sample);
-      setMap(
-        Object.fromEntries(
-          fields.map((k) => [
-            k,
-            p.columns.find((c: string) => c.toLowerCase() === k) || "",
-          ]),
-        ),
-      );
-    } catch (e) {
-      fail(String(e));
-    }
+  }, [activeRun, chartView, eqLogScale]);
+
+  function exportSelfContainedRunHtml() {
+    if (!activeRun) return;
+    const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>QuantDesk Report ${activeRun.id}</title>
+<style>body{font-family:monospace;background:#0a0f14;color:#e2e8f0;padding:24px;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #334155;padding:6px;}</style></head>
+<body><h1>QuantDesk Simulation Report (${activeRun.config?.strategy}) - RESEARCH / PAPER ONLY</h1>
+<p>Run ID: ${activeRun.id} | Dataset: ${activeRun.config?.dataset} | Synthetic: ${activeRun.synthetic}</p>
+<p>Provenance Badges: ${(activeRun.provenance?.badges || []).join(", ")}</p>
+<pre>${JSON.stringify(activeRun.metrics, null, 2)}</pre>
+<h2>Fills (${(activeRun.fills || []).length})</h2>
+<pre>${JSON.stringify((activeRun.fills || []).slice(0, 100), null, 2)}</pre></body></html>`;
+    downloadText(`quantdesk_report_${activeRun.id.slice(0, 8)}.html`, html, "text/html");
   }
-  async function save() {
-    if (!file) return;
-    const form = new FormData();
-    form.append("file", file);
-    form.append(
-      "mapping",
-      JSON.stringify(
-        Object.fromEntries(Object.entries(map).filter(([, v]) => v)),
-      ),
-    );
-    if (calendar) form.append("calendar", calendar);
-    form.append("adjustment", adj);
-    form.append("synthetic", String(synthetic));
-    try {
-      done(await api("datasets", { method: "POST", body: form }));
-      setCols([]);
-    } catch (e) {
-      fail(String(e));
-    }
+
+  // Drag splitters
+  function startDrag(which: "left" | "right" | "bottom", startClient: number, startSize: number) {
+    const onMove = (ev: MouseEvent) => {
+      if (which === "left") setLeftW(Math.max(200, Math.min(460, startSize + (ev.clientX - startClient))));
+      if (which === "right") setRightW(Math.max(210, Math.min(450, startSize - (ev.clientX - startClient))));
+      if (which === "bottom") setBottomH(Math.max(120, Math.min(450, startSize - (ev.clientY - startClient))));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
   }
-  return (
-    <details>
-      <summary>Import CSV / Parquet</summary>
-      <label
-        className="drop"
-        onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => {
-          e.preventDefault();
-          choose(e.dataTransfer.files[0]);
-        }}
-      >
-        Drop bars or choose file
-        <input
-          type="file"
-          accept=".csv,.parquet"
-          onChange={(e) => choose(e.target.files?.[0])}
-        />
-      </label>
-      {cols.length > 0 && (
-        <>
-          <pre>{JSON.stringify(sample[0], null, 2)}</pre>
-          {fields.map((k) => (
-            <label key={k}>
-              {k}
-              <select
-                value={map[k]}
-                onChange={(e) => setMap({ ...map, [k]: e.target.value })}
-              >
-                <option value="">Select column</option>
-                {cols.map((c) => (
-                  <option key={c}>{c}</option>
-                ))}
-              </select>
-            </label>
-          ))}
-          <label>
-            Adjustment
-            <select value={adj} onChange={(e) => setAdj(e.target.value)}>
-              {["unknown", "raw", "vendor-adjusted"].map((v) => (
-                <option key={v}>{v}</option>
-              ))}
-            </select>
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={synthetic}
-              onChange={(e) => setSynthetic(e.target.checked)}
-            />{" "}
-            Synthetic source
-          </label>
-          <label>
-            Trading calendar (optional CSV with date column)
-            <input
-              type="file"
-              accept=".csv"
-              onChange={(e) => setCalendar(e.target.files?.[0])}
-            />
-          </label>
-          <button onClick={save}>Import dataset</button>
-        </>
-      )}
-    </details>
+
+  const filteredSymbols = useMemo(
+    () => (activeDs?.symbols || []).filter((s) => !symSearch || s.toLowerCase().includes(symSearch.toLowerCase())),
+    [activeDs, symSearch],
   );
-}
-const metrics = [
-  ["total_return", "Gross return", "Final equity / starting capital − 1"],
-  [
-    "gross_pnl",
-    "Gross P&L",
-    "Final cash + shares × last close − starting capital",
-  ],
-  [
-    "max_drawdown",
-    "Max drawdown",
-    "Largest 1 − equity / running peak, including starting capital",
-  ],
-  ["exposure", "Exposure", "Bars held at close / total bars"],
-];
-type Choice = { key: string; label: string; industry: string };
-function Feed({ done }: { done: (d: Dataset) => void }) {
-  const [groups, setGroups] = useState<{
-    baskets: string[];
-    markets: string[];
-  }>({ baskets: [], markets: [] });
-  const [group, setGroup] = useState("Nifty 200"),
-    [choices, setChoices] = useState<Choice[]>([]),
-    [observed, setObserved] = useState("");
-  const [industry, setIndustry] = useState(""),
-    [key, setKey] = useState(""),
-    [search, setSearch] = useState("");
-  const [start, setStart] = useState("2025-01-01"),
-    [end, setEnd] = useState("2025-01-31");
-  const [status, setStatus] = useState(""),
-    [loading, setLoading] = useState(false),
-    [pending, setPending] = useState(false);
-  useEffect(() => {
-    api("upstox/groups")
-      .then(setGroups)
-      .catch((e) => setStatus(String(e)));
-  }, []);
-  const basket = groups.baskets.includes(group);
-  const filtered = choices.filter(
-    (c) =>
-      (!industry || c.industry === industry) &&
-      (!search || c.label.toLowerCase().includes(search.toLowerCase())),
+  const matchingHints = useMemo(
+    () => COMMAND_HINTS.filter((c) => !cmdText || c.toLowerCase().includes(cmdText.toLowerCase())),
+    [cmdText],
   );
-  async function load() {
-    setLoading(true);
-    setChoices([]);
-    setKey("");
-    setIndustry("");
-    setSearch("");
-    setStatus("Loading instruments…");
-    try {
-      const c = await api("upstox/catalog?group=" + encodeURIComponent(group));
-      setChoices(c.items);
-      setObserved(c.observed);
-      setStatus(c.items.length + " instruments");
-    } catch (e) {
-      setStatus(String(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-  async function fetchBars() {
-    setPending(true);
-    setStatus(
-      "Fetching daily candles. Completed instrument responses are cached.",
-    );
-    try {
-      const r = await api("upstox/fetch", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ group, industry, key, start, end }),
-      });
-      done(r.dataset);
-      setStatus(
-        r.received +
-          "/" +
-          r.requested +
-          " instruments · " +
-          r.dataset.rows +
-          " bars" +
-          (r.missing.length ? " · No candles: " + r.missing.join(", ") : ""),
-      );
-    } catch (e) {
-      setStatus(String(e));
-    } finally {
-      setPending(false);
-    }
-  }
+  const indexScopeSelected = ["NIFTY_50", "NIFTY_100", "NIFTY_200", "NIFTY_500"].includes(scopeType);
+
   return (
-    <details open>
-      <summary>Fetch from Upstox</summary>
-      <fieldset disabled={loading || pending}>
-        <label>
-          Market / constituent basket
-          <select
-            value={group}
+    <div className="terminal-root">
+      {/* Top Bloomberg Header & Command Bar */}
+      <header className="term-header">
+        <div className="row-gap">
+          <span className="brand">QUANTDESK // INDIA</span>
+          <small>v2.0 RESEARCH WORKSTATION</small>
+        </div>
+        <div className="cmd-wrap">
+          <input
+            ref={cmdRef}
+            className="cmd-input"
+            aria-label="Command bar"
+            placeholder="CMD (Ctrl+K): BT S03 · IC S19 · OPT cost_aware · WF S13 · CMP · RISK · DOSSIER S03 · MEMO"
+            value={cmdText}
+            onFocus={() => setShowSuggest(true)}
+            onBlur={() => setTimeout(() => setShowSuggest(false), 180)}
             onChange={(e) => {
-              setGroup(e.target.value);
-              if (groups.markets.includes(e.target.value)) {
-                const day = (back: number) =>
-                  new Date(Date.now() - back * 86400000)
-                    .toISOString()
-                    .slice(0, 10);
-                setStart(day(31));
-                setEnd(day(1));
-              }
-              setChoices([]);
-              setIndustry("");
-              setKey("");
-              setSearch("");
-              setObserved("");
-              setStatus("");
+              setCmdText(e.target.value);
+              setShowSuggest(true);
             }}
-          >
-            {[...groups.baskets, ...groups.markets].map((g) => (
-              <option key={g}>{g}</option>
-            ))}
-          </select>
-        </label>
-        <button onClick={load}>Load instruments</button>
-        {choices.length > 0 && (
-          <>
-            <small>Catalog observed {observed.slice(0, 10)}</small>
-            {basket && (
-              <label>
-                Industry
-                <select
-                  value={industry}
-                  onChange={(e) => {
-                    setIndustry(e.target.value);
-                    setKey("");
-                    setSearch("");
+            onKeyDown={(e) => {
+              if (e.key === "Enter") executeCommand(cmdText);
+              else if (e.key === "ArrowUp" && cmdHistory.length) {
+                const nxt = Math.min(cmdHistory.length - 1, cmdHistIdx + 1);
+                setCmdHistIdx(nxt);
+                setCmdText(cmdHistory[nxt]);
+              } else if (e.key === "ArrowDown") {
+                const nxt = cmdHistIdx - 1;
+                setCmdHistIdx(nxt);
+                setCmdText(nxt >= 0 ? cmdHistory[nxt] : "");
+              }
+            }}
+          />
+          <button type="button" className="btn-primary" onClick={() => executeCommand(cmdText)}>
+            GO
+          </button>
+          {showSuggest && matchingHints.length > 0 && (
+            <div className="cmd-suggest">
+              {matchingHints.map((hint) => (
+                <button
+                  key={hint}
+                  type="button"
+                  onMouseDown={() => {
+                    setCmdText(hint);
+                    executeCommand(hint);
                   }}
                 >
-                  <option value="">All industries</option>
-                  {[...new Set(choices.map((c) => c.industry))]
-                    .sort()
-                    .map((i) => (
-                      <option key={i}>{i}</option>
-                    ))}
+                  {hint}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="row-gap">
+          <button
+            type="button"
+            aria-pressed={lakhCrore}
+            onClick={() => setLakhCrore((v) => !v)}
+            title="Toggle Indian Lakh/Crore vs standard en-IN formatting"
+          >
+            {lakhCrore ? "₹ L/Cr ON" : "₹ L/Cr OFF"}
+          </button>
+          <button type="button" onClick={() => setMaximizeCenter((m) => !m)}>
+            {maximizeCenter ? "Restore Panes" : "Pop-Out Center"}
+          </button>
+        </div>
+      </header>
+
+      {/* Persistent Provenance & Compliance Badges Bar */}
+      <div className="badge-bar" data-testid="provenance-badges">
+        <span className="badge badge-cyan">PAPER ONLY · NO LIVE ORDERS</span>
+        {activeDs && (
+          <span className={`badge ${activeDs.synthetic ? "badge-amber" : "badge-green"}`}>
+            {activeDs.synthetic ? "SYNTHETIC FIXTURE" : "HISTORICAL RESEARCH"}
+          </span>
+        )}
+        <span className={`badge ${costMode === "VERIFIED_HISTORICAL" ? "badge-green" : "badge-amber"}`}>
+          {costMode === "ILLUSTRATIVE" ? "ILLUSTRATIVE COSTS" : `COST MODE: ${costMode}`}
+        </span>
+        <span className={`badge ${activeDs?.quality?.calendar_verified_for_acceptance ? "badge-green" : "badge-red"}`}>
+          {activeDs?.quality?.calendar_verified_for_acceptance
+            ? "CALENDAR: VERIFIED"
+            : `UNVERIFIED CALENDAR (${activeDs?.quality?.calendar_state || "UNKNOWN"})`}
+        </span>
+        {(indexScopeSelected || activeDs?.quality?.survivorship_warning) && (
+          <span className="badge badge-red">SURVIVORSHIP RISK</span>
+        )}
+        {activeStratMeta && !activeStratMeta.available && (
+          <span className="badge badge-red">{activeStratMeta.data_status}</span>
+        )}
+        <span className={`badge ${holdoutBadge.includes("LOCKED") ? "badge-green" : "badge-red"}`}>
+          {holdoutBadge}
+        </span>
+        <span className="badge">GLOBAL TRIALS: {trialLog.total_attempts} (EFF: {trialLog.effective_distinct_configs})</span>
+      </div>
+
+      {/* Function Keys Navigation Bar */}
+      <div className="fkey-strip" role="tablist">
+        {TABS.map((t) => (
+          <button
+            key={t.id}
+            role="tab"
+            type="button"
+            aria-selected={activeTab === t.id}
+            aria-pressed={activeTab === t.id}
+            onClick={() => setActiveTab(t.id)}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {errorMsg && (
+        <div className="err-banner" role="alert">
+          <span>ERROR: {errorMsg}</span>
+          <button type="button" className="btn-xs" onClick={() => setErrorMsg("")}>
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* Main Dockable / Resizable 3-Pane + Bottom Console Terminal Grid */}
+      <div className="workspace-grid">
+        {!maximizeCenter && (
+          <>
+            <aside className="pane-left" style={{ width: leftW }}>
+              <h2>1. Dataset & Feeds</h2>
+              <label>
+                Active dataset ({datasets.length})
+                <select
+                  value={datasetId}
+                  onChange={(e) => {
+                    const found = datasets.find((d) => d.id === e.target.value);
+                    if (found) selectDataset(found);
+                  }}
+                >
+                  {!datasets.length && <option value="">No dataset loaded</option>}
+                  {datasets.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.synthetic ? "[SYN] " : "[REAL] "}
+                      {d.name} ({d.symbols.length} syms)
+                    </option>
+                  ))}
                 </select>
               </label>
-            )}
-            <label>
-              Find instrument
-              <input
-                value={search}
-                onChange={(e) => {
-                  setSearch(e.target.value);
-                  setKey("");
-                }}
-                placeholder={basket ? "Symbol" : "Contract / expiry"}
-              />
-            </label>
-            <label>
-              Instrument
-              <select value={key} onChange={(e) => setKey(e.target.value)}>
-                <option value="">
-                  {basket && !search
-                    ? "Entire selected basket"
-                    : "Select instrument"}
-                </option>
-                {filtered.map((c) => (
-                  <option key={c.key} value={c.key}>
-                    {basket ? c.label : c.label + " · " + c.key.split("|")[0]}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              From
-              <input
-                type="date"
-                value={start}
-                onChange={(e) => setStart(e.target.value)}
-              />
-            </label>
-            <label>
-              Through
-              <input
-                type="date"
-                value={end}
-                onChange={(e) => setEnd(e.target.value)}
-              />
-            </label>
-            <button
-              disabled={
-                !start || !end || start > end || (!key && (!basket || !!search))
-              }
-              onClick={fetchBars}
-            >
-              Fetch daily candles
-            </button>
-          </>
-        )}
-      </fieldset>
-      <p role="status">{status}</p>
-    </details>
-  );
-}
-function App() {
-  const [ds, setDs] = useState<Dataset[]>([]),
-    [id, setId] = useState(""),
-    [symbol, setSymbol] = useState(""),
-    [algos, setAlgos] = useState([
-      "MA crossover",
-      "Channel breakout",
-      "Channel reversal",
-    ]),
-    [comparison, setComparison] = useState<Run[]>([]),
-    [fast, setFast] = useState(5),
-    [slow, setSlow] = useState(20),
-    [capital, setCapital] = useState(100000),
-    [adjusted, setAdjusted] = useState(false),
-    [mode, setMode] = useState("vectorised"),
-    [busy, setBusy] = useState(false),
-    [err, fail] = useState(""),
-    [view, setView] = useState("Equity"),
-    [blot, setBlot] = useState(false),
-    [bar, setBar] = useState<number | null>(null),
-    [sigLab, setSigLab] = useState<Record<string, any> | null>(null);
-  const { run, setRun } = useDesk(),
-    d = ds.find((x) => x.id === id);
-  function pick(x: Dataset) {
-    setAdjusted(!!x.has_actions);
-    setId(x.id);
-    setSymbol("");
-    setComparison([]);
-    setSigLab(null);
-    useDesk.setState({ run: null });
-  }
-  async function runSignalLab(x: string, s: string) {
-    if (!x || !algos.length) return;
-    setBusy(true);
-    fail("");
-    try {
-      const res = await api("research/diagnostics", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          dataset: x,
-          strategy: algos[0],
-          symbol: s || null,
-          params: { fast, slow },
-          preprocessing: ["winsorise", "z_score"],
-        }),
-      });
-      setSigLab(res.diagnostics);
-    } catch (e) {
-      fail(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function execute(x: string, s: string) {
-    setBusy(true);
-    fail("");
-    try {
-      const completed: Run[] = [];
-      for (const strategy of algos) {
-        const r = await api("runs", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            dataset: x,
-            symbol: s || null,
-            params: { fast, slow },
-            capital,
-            mode,
-            adjusted,
-            strategy,
-          }),
-        });
-        completed.push(r);
-        setComparison([...completed]);
-        if (completed.length === 1) {
-          setRun(r);
-          setView("Equity");
-          setBlot(!!r.members);
-        }
-      }
-      setBar(null);
-    } catch (e) {
-      fail(String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
-  useEffect(() => {
-    api("datasets")
-      .then((list: Dataset[]) => {
-        setDs(list);
-        const initial = list[0];
-        if (initial) pick(initial);
-      })
-      .catch((e) => fail(String(e)));
-  }, []);
-  return (
-    <>
-      <header>
-        <strong>QuantDesk</strong>
-        <span>Research workstation</span>
-        <span className="ml-auto">LOCAL / PAPER</span>
-      </header>
-      <main>
-        <aside>
-          <h2>Data manager</h2>
-          <label>
-            Dataset
-            <select
-              value={id}
-              onChange={(e) => pick(ds.find((x) => x.id === e.target.value)!)}
-            >
-              {ds.map((x) => (
-                <option key={x.id} value={x.id}>
-                  {x.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Feed
-            done={(x) => {
-              setDs((old) => [...old.filter((y) => y.id !== x.id), x]);
-              pick(x);
-              fail("");
-            }}
-          />
-          <Importer
-            done={(x) => {
-              setDs((old) => [...old.filter((y) => y.id !== x.id), x]);
-              pick(x);
-              fail("");
-            }}
-            fail={fail}
-          />
-          {d && (
-            <details>
-              <summary>Quality · {fmt(d.rows)} bars</summary>
-              <dl>
-                {Object.entries({
-                  ...d.quality,
-                  adjustment: d.adjustment,
-                  sha256: d.id,
-                }).map(([k, v]) => (
-                  <React.Fragment key={k}>
-                    <dt>{k}</dt>
-                    <dd>{v}</dd>
-                  </React.Fragment>
-                ))}
-              </dl>
-            </details>
-          )}
-          <h2>Backtest selection</h2>
-          <form
-            onSubmit={(e) => {
-              e.preventDefault();
-              execute(id, symbol);
-            }}
-          >
-            <label>
-              Run scope
-              <select
-                value={symbol}
-                onChange={(e) => setSymbol(e.target.value)}
-              >
-                <option value="">
-                  Entire dataset ({d?.symbols.length ?? 0} symbols)
-                </option>
-                {d?.symbols.map((s) => <option key={s}>{s}</option>)}
-              </select>
-            </label>
-            <fieldset>
-              <legend>Strategies</legend>
-              {["MA crossover", "Channel breakout", "Channel reversal"].map(
-                (name) => (
-                  <label key={name}>
-                    <input
-                      type="checkbox"
-                      checked={algos.includes(name)}
-                      onChange={(e) =>
-                        setAlgos(
-                          e.target.checked
-                            ? [...algos, name]
-                            : algos.filter((a) => a !== name),
-                        )
-                      }
-                    />
-                    {name}
-                  </label>
-                ),
-              )}
-            </fieldset>
-            {(
-              [
-                ["Fast bars", fast, setFast],
-                ["Slow bars", slow, setSlow],
-                ["Capital · INR", capital, setCapital],
-              ] as const
-            ).map(([label, v, f]) => (
-              <label key={label}>
-                {label}
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  value={v}
-                  onChange={(e) => f(Number(e.target.value))}
-                />
+              <label className="inline-check">
+                <input type="checkbox" checked={includeSynthList} onChange={(e) => setIncludeSynthList(e.target.checked)} />
+                Show SYNTHETIC fixtures
               </label>
-            ))}
-            <label>
-              Signal engine
-              <select value={mode} onChange={(e) => setMode(e.target.value)}>
-                <option>vectorised</option>
-                <option>event</option>
-              </select>
-            </label>
-            {d?.has_actions && (
+              <div className="panel-card" style={{ marginTop: 6 }}>
+                <h3>Synthetic Lab Generator</h3>
+                <div className="grid-2">
+                  <select value={synMode} onChange={(e) => setSynMode(e.target.value)}>
+                    <option value="planted_trend">planted_trend</option>
+                    <option value="null_random_walk">null_random_walk</option>
+                    <option value="regime_shift">regime_shift</option>
+                    <option value="lead_lag">lead_lag</option>
+                    <option value="coint_pairs">coint_pairs</option>
+                  </select>
+                  <input type="number" value={synSeed} onChange={(e) => setSynSeed(+e.target.value)} />
+                </div>
+                <button type="button" style={{ width: "100%", marginTop: 6 }} disabled={busy} onClick={generateSyntheticDemo}>
+                  Generate Synthetic Sample
+                </button>
+              </div>
+              <CsvImporter done={(d) => { refreshInitial(); selectDataset(d); }} fail={setErrorMsg} />
+              <UpstoxFeed done={(d) => { refreshInitial(); selectDataset(d); }} />
+
+              <h2 style={{ marginTop: 12 }}>2. Research Scope & Universe</h2>
               <label>
-                <input
-                  type="checkbox"
-                  checked={adjusted}
-                  onChange={(e) => setAdjusted(e.target.checked)}
-                />{" "}
-                Apply split, bonus and dividend data
+                Scope
+                <select value={scopeType} onChange={(e) => setScopeType(e.target.value)}>
+                  <option value="ALL_DATASET">Entire Loaded Dataset</option>
+                  <option value="SINGLE">Individual Stock</option>
+                  <option value="SECTOR">Sector</option>
+                  <option value="INDUSTRY">Industry</option>
+                  <option value="CUSTOM_BASKET">Custom Basket</option>
+                  <option value="NIFTY_50">Nifty 50 (PIT Warning)</option>
+                  <option value="NIFTY_100">Nifty 100 (PIT Warning)</option>
+                  <option value="NIFTY_200">Nifty 200 (PIT Warning)</option>
+                  <option value="NIFTY_500">Nifty 500 (PIT Warning)</option>
+                  <option value="INDEX">Index</option>
+                  <option value="COMMODITY">Commodity</option>
+                  <option value="CURRENCY">Currency</option>
+                </select>
               </label>
-            )}
-            <button className="primary" disabled={!id || busy || !algos.length}>
-              {busy ? "Running…" : "Run backtest ↵"}
-            </button>
-            <button
-              type="button"
-              disabled={!id || busy || !algos.length}
-              onClick={() => runSignalLab(id, symbol)}
-            >
-              Signal Lab (IC)
-            </button>
-          </form>
-        </aside>
-        <article>
-          {err && <p role="alert">{err}</p>}
-          {sigLab && (
-            <section>
-              <h2>Signal Research Lab ({sigLab.mode})</h2>
-              {sigLab.mode === "cross_sectional" && sigLab.horizons?.["5"] ? (
-                <p>
-                  H5 Mean IC: {sigLab.horizons["5"].mean_ic ?? "N/A"} · ICIR:{" "}
-                  {sigLab.horizons["5"].icir ?? "N/A"} · HAC t:{" "}
-                  {sigLab.horizons["5"].hac_t_stat ?? "N/A"} · Rec Horizon:{" "}
-                  {sigLab.recommended_holding_horizon}d · Coverage:{" "}
-                  {fmt((sigLab.coverage?.coverage_ratio ?? 0) * 100)}%
-                </p>
-              ) : (
-                <p>
-                  Time-Series Mode · Autocorr:{" "}
-                  {sigLab.time_series_autocorrelation ?? "N/A"} · H5 Spread:{" "}
-                  {sigLab.horizons?.["5"]?.long_short_spread ?? "N/A"}
-                </p>
+              {indexScopeSelected && (
+                <div className="warn-banner">Historical constituent membership intervals required for unbiased index backtesting (SURVIVORSHIP RISK).</div>
               )}
-            </section>
-          )}
-          {comparison.length > 0 && (
-            <section>
-              <h2>Strategy comparison</h2>
-              <p>
-                Same starting capital per strategy. Basket capital is split
-                equally at the start and each stock keeps its own cash.
-              </p>
-              <table>
-                <thead>
-                  <tr>
-                    {[
-                      "Inspect strategy",
-                      "Stocks",
-                      "Gross return",
-                      "Gross P&L",
-                      "Max drawdown",
-                      "Fills",
-                    ].map((h) => (
-                      <th key={h}>{h}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {comparison.map((r) => (
-                    <tr key={r.id}>
-                      <td>
-                        <button
-                          onClick={() => {
-                            setRun(r);
-                            setView("Equity");
-                            setBar(null);
-                            setBlot(!!r.members);
-                          }}
-                        >
-                          {r.config.strategy}
-                        </button>
-                      </td>
-                      <td>{r.members?.length ?? 1}</td>
-                      <td>{fmt(100 * r.metrics.total_return)}%</td>
-                      <td>₹{fmt(r.metrics.gross_pnl)}</td>
-                      <td>{fmt(100 * r.metrics.max_drawdown)}%</td>
-                      <td>{r.fill_count ?? r.fills.length}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </section>
-          )}
-          {!run ? (
-            <section>
-              <h1>Backtest detail</h1>
-              <p>
-                Select a dataset and run the selected strategies to inspect the
-                equity curve and fill ledger.
-              </p>
-            </section>
-          ) : (
-            <>
-              <section>
-                <small>
-                  {run.synthetic ? "SYNTHETIC DEMO" : "IMPORTED DATA"} ·
-                  HISTORICAL REPLAY
-                </small>
-                <h1>
-                  {run.config.symbol ??
-                    "Basket · " + run.members?.length + " stocks"}{" "}
-                  <em>/</em> {run.config.strategy}
-                </h1>
-                <p>
-                  {run.config.params.fast} / {run.config.params.slow} bars ·
-                  Next-open fills{" "}
-                  {run.trial_count
-                    ? "· Trials " + run.trial_count
-                    : "· Stock allocation detail"}
-                </p>
-                <p className="warn">
-                  Gross simulation · zero fees and slippage · historical
-                  outcomes
-                </p>
-                <div className="metrics">
-                  {metrics.map(([k, n, f]) => (
-                    <div title={f} key={k}>
-                      <small>{n}</small>
-                      <b>
-                        {k === "gross_pnl"
-                          ? "₹" + fmt(run.metrics[k])
-                          : fmt(run.metrics[k] * 100) + "%"}
-                      </b>
+              <label>
+                Search Instruments / Symbols
+                <input value={symSearch} onChange={(e) => setSymSearch(e.target.value)} placeholder="Filter symbol..." />
+              </label>
+              <label>
+                Symbol / Basket
+                <select value={selectedSymbol} onChange={(e) => setSelectedSymbol(e.target.value)}>
+                  <option value="">All symbols ({filteredSymbols.length})</option>
+                  {filteredSymbols.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </label>
+              <details>
+                <summary>19-Sector Indian Taxonomy ({taxonomy.length})</summary>
+                <div className="tree-list">
+                  {taxonomy.map((t) => (
+                    <div key={t.sector} style={{ fontSize: 11, padding: "2px 0", borderBottom: "1px solid #161f2b" }}>
+                      <strong style={{ color: "#fbbf24" }}>{t.sector}</strong>:{" "}
+                      {(t.industries || []).join(", ")}
                     </div>
                   ))}
                 </div>
-              </section>
-              <section>
-                <nav>
-                  {(run.members
-                    ? ["Equity", "Drawdown"]
-                    : ["Equity", "Drawdown", "Price"]
-                  ).map((s) => (
-                    <button
-                      aria-pressed={view === s}
-                      key={s}
-                      onClick={() => setView(s)}
-                    >
-                      {s}
-                    </button>
-                  ))}
-                </nav>
-                <Chart run={run} view={view} bar={bar} />
-              </section>
-              <section>
-                <nav>
-                  {!run.members && (
-                    <button aria-pressed={!blot} onClick={() => setBlot(false)}>
-                      Fills ({run.fills.length})
-                    </button>
-                  )}
-                  <button aria-pressed={blot} onClick={() => setBlot(true)}>
-                    Bar ledger ({run.ledger.length})
-                  </button>
-                  <a href={"/api/runs/" + run.id} download="quantdesk-run.json">
-                    Export JSON ↓
-                  </a>
-                </nav>
-                <Grid
-                  rows={blot ? run.ledger : run.fills}
-                  select={(n) => {
-                    setBar(n);
-                    setView(run.members ? "Equity" : "Price");
-                  }}
-                />
-              </section>
-              {run.members && (
-                <section>
-                  <h2>Stock contributions</h2>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>Inspect symbol</th>
-                        <th>Bars</th>
-                        <th>Fills</th>
-                        <th>Gross P&L</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {run.members.map((m) => (
-                        <tr key={m.id}>
-                          <td>
+              </details>
+
+              <h2 style={{ marginTop: 12 }}>3. Strategy Library (20 + 3)</h2>
+              <div className="tree-list" style={{ maxHeight: 260 }}>
+                {baselines.map((b) => (
+                  <div key={b} className="strategy-item">
+                    <label className="inline-check">
+                      <input
+                        type="checkbox"
+                        checked={selectedStrategies.includes(b)}
+                        onChange={(e) =>
+                          setSelectedStrategies((p) => (e.target.checked ? [...p, b] : p.filter((x) => x !== b)))
+                        }
+                      />
+                      <span
+                        className="clickable-row"
+                        style={{ color: primaryStrategy === b ? "#fbbf24" : "#e2e8f0" }}
+                        onClick={() => setPrimaryStrategy(b)}
+                      >
+                        {b}
+                      </span>
+                    </label>
+                    <span className="ok-txt">READY</span>
+                  </div>
+                ))}
+                {strategies.map((s) => (
+                  <div key={s.strategy_id} className="strategy-item" title={s.hypothesis}>
+                    <label className="inline-check">
+                      <input
+                        type="checkbox"
+                        disabled={!s.available}
+                        checked={selectedStrategies.includes(s.strategy_id)}
+                        onChange={(e) =>
+                          setSelectedStrategies((p) =>
+                            e.target.checked ? [...p, s.strategy_id] : p.filter((x) => x !== s.strategy_id),
+                          )
+                        }
+                      />
+                      <span
+                        className="clickable-row"
+                        style={{ color: primaryStrategy === s.strategy_id ? "#fbbf24" : "#e2e8f0" }}
+                        onClick={() => setPrimaryStrategy(s.strategy_id)}
+                      >
+                        {s.strategy_id} {s.name}
+                      </span>
+                    </label>
+                    <span className={s.available ? "ok-txt" : "bad-txt"} style={{ fontSize: 10 }}>
+                      {s.available ? s.output_type.toUpperCase() : "NEEDS DATA"}
+                    </span>
+                  </div>
+                ))}
+              </div>
+              <button type="button" style={{ width: "100%", marginTop: 6 }} disabled={busy || !selectedStrategies.length} onClick={runMultiStrategyBatch}>
+                Run Selected ({selectedStrategies.length}) & Compare
+              </button>
+            </aside>
+            <div className="splitter-v" onMouseDown={(e) => startDrag("left", e.clientX, leftW)} />
+          </>
+        )}
+
+        {/* Center Main Workspace + Bottom Virtualized Console */}
+        <section className="pane-center-col" style={{ margin: 0, padding: 0, border: "none", background: "transparent" }}>
+          <div className="center-scroll">
+            {activeTab === "backtest" && (
+              <div className="stack-md">
+                {activeStratMeta && (
+                  <div className="panel-card">
+                    <div className="row-between">
+                      <strong>{activeStratMeta.strategy_id} — {activeStratMeta.name} (v{activeStratMeta.version})</strong>
+                      <span className={activeStratMeta.available ? "ok-txt" : "bad-txt"}>{activeStratMeta.data_status}</span>
+                    </div>
+                    <small style={{ display: "block", marginTop: 3 }}>
+                      Hypothesis: {activeStratMeta.hypothesis} | Formula: {activeStratMeta.formulas}
+                    </small>
+                  </div>
+                )}
+
+                {!activeRun ? (
+                  <div className="panel-card">
+                    <h1>Backtest Workspace</h1>
+                    <p className="empty-state">
+                      Select a dataset (or click "Generate Synthetic Sample") and click Run Backtest (or press Ctrl+K and type <code>BT S03</code>).
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                    <div className="panel-card">
+                      <div className="row-between">
+                        <div>
+                          <h2>
+                            {activeRun.config.symbol ?? `Basket (${activeRun.members?.length || 0} instruments)`} / {activeRun.config.strategy}
+                          </h2>
+                          <small>Run {activeRun.id.slice(0, 12)} · Mode: {activeRun.config.mode} · Execution: Next-Bar Open</small>
+                        </div>
+                        <div className="row-gap">
+                          <a className="btn-link" href={`/api/runs/${activeRun.id}`} download={`quantdesk_run_${activeRun.id.slice(0, 8)}.json`}>
+                            Export JSON ↓
+                          </a>
+                          <button type="button" className="btn-link" onClick={exportSelfContainedRunHtml}>
+                            Export HTML Report ↓
+                          </button>
+                        </div>
+                      </div>
+                      <div className="kpi-strip" style={{ marginTop: 8 }}>
+                        <div className="kpi-box"><small>TOTAL RETURN</small><b>{fmtNum((activeRun.metrics.total_return ?? 0) * 100)}%</b></div>
+                        <div className="kpi-box"><small>GROSS P&amp;L</small><b>{fmtInr(activeRun.metrics.gross_pnl, lakhCrore)}</b></div>
+                        <div className="kpi-box"><small>NET P&amp;L</small><b>{fmtInr(activeRun.metrics.net_pnl ?? activeRun.metrics.gross_pnl, lakhCrore)}</b></div>
+                        <div className="kpi-box"><small>TOTAL COSTS</small><b>{fmtInr(activeRun.metrics.total_cost ?? 0, lakhCrore)}</b></div>
+                        <div className="kpi-box"><small>MAX DRAWDOWN</small><b className="bad-txt">{fmtNum((activeRun.metrics.max_drawdown ?? 0) * 100)}%</b></div>
+                        <div className="kpi-box"><small>EXPOSURE</small><b>{fmtNum((activeRun.metrics.exposure ?? 0) * 100)}%</b></div>
+                        {activeRun.analytics?.summary && (
+                          <>
+                            <div className="kpi-box"><small>SHARPE / SORTINO</small><b>{fmtNum(activeRun.analytics.summary.sharpe)} / {fmtNum(activeRun.analytics.summary.sortino)}</b></div>
+                            <div className="kpi-box"><small>WIN RATE / PF</small><b>{fmtNum((activeRun.analytics.summary.win_rate ?? 0) * 100)}% / {fmtNum(activeRun.analytics.summary.profit_factor)}</b></div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="panel-card">
+                      <div className="row-between" style={{ marginBottom: 6 }}>
+                        <div className="row-gap">
+                          {(activeRun.members ? ["Equity", "Drawdown"] : ["Equity", "Drawdown", "Price"]).map((v) => (
                             <button
-                              onClick={async () => {
-                                try {
-                                  const detail = await api("runs/" + m.id);
-                                  setRun(detail);
-                                  setBar(null);
-                                  setView("Price");
-                                  setBlot(false);
-                                } catch (e) {
-                                  fail(String(e));
-                                }
-                              }}
+                              key={v}
+                              type="button"
+                              aria-pressed={chartView === v}
+                              onClick={() => setChartView(v as any)}
                             >
-                              {m.symbol}
+                              {v}
                             </button>
-                          </td>
-                          <td>{m.bars}</td>
-                          <td>{m.fills}</td>
-                          <td>₹{fmt(m.gross_pnl)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </section>
+                          ))}
+                        </div>
+                        {chartView === "Equity" && (
+                          <label className="inline-check">
+                            <input type="checkbox" checked={eqLogScale} onChange={(e) => setEqLogScale(e.target.checked)} />
+                            Log Equity Scale
+                          </label>
+                        )}
+                      </div>
+                      <EChartBox
+                        title={`${activeRun.config.strategy} · ${chartView}`}
+                        option={mainChartOption}
+                        height={310}
+                        focusIndex={focusBar}
+                      />
+                    </div>
+
+                    {activeRun.members && (
+                      <div className="panel-card">
+                        <VirtualGrid
+                          title="Basket Constituents Breakdown (Click row to drill into stock OHLC & trade markers)"
+                          height={180}
+                          rows={activeRun.members}
+                          onSelectRow={async (m: any) => {
+                            try {
+                              const detail = await api(`runs/${m.id}`);
+                              setActiveRun(detail);
+                              setFocusBar(null);
+                              setChartView("Price");
+                            } catch (e) {
+                              setErrorMsg(String(e));
+                            }
+                          }}
+                        />
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+
+            {activeTab === "signals" && (
+              <SignalLabPanel
+                datasetId={datasetId}
+                strategy={primaryStrategy}
+                params={(() => { try { return parsedParams(); } catch { return {}; } })()}
+                symbol={selectedSymbol || null}
+                sigLab={sigLab}
+                onRunDiagnostics={(p) => runSignalDiagnostics(p)}
+                busy={busy}
+                onError={setErrorMsg}
+              />
+            )}
+
+            {activeTab === "portfolio" && (
+              <PortfolioRiskPanel
+                datasetId={datasetId}
+                strategy={primaryStrategy}
+                params={(() => { try { return parsedParams(); } catch { return {}; } })()}
+                capital={capital}
+                lakhCrore={lakhCrore}
+                onError={setErrorMsg}
+              />
+            )}
+
+            {activeTab === "validation" && (
+              <ValidationPanel
+                datasetId={datasetId}
+                strategy={primaryStrategy}
+                params={(() => { try { return parsedParams(); } catch { return {}; } })()}
+                capital={capital}
+                valRes={valRes}
+                setValRes={setValRes}
+                onError={setErrorMsg}
+              />
+            )}
+
+            {activeTab === "risk" && (
+              <RiskStressPanel
+                datasetId={datasetId}
+                capital={capital}
+                riskRes={riskRes}
+                onRunRisk={runRiskCheck}
+                busy={busy}
+              />
+            )}
+
+            {activeTab === "compare" && (
+              <CompareCombinePanel savedRuns={savedRuns} onError={setErrorMsg} />
+            )}
+
+            {activeTab === "ic" && (
+              <GovernanceICPanel
+                datasetId={datasetId}
+                strategy={primaryStrategy}
+                lastRunId={activeRun?.id || null}
+                lastValId={valRes?.report_id || null}
+                onError={setErrorMsg}
+              />
+            )}
+
+            {activeTab === "data" && (
+              <DataRegistryPanel activeDataset={activeDs} onError={setErrorMsg} />
+            )}
+          </div>
+
+          <div className="splitter-h" onMouseDown={(e) => startDrag("bottom", e.clientY, bottomH)} />
+
+          {/* Bottom Console Drawer */}
+          <div className="bottom-console" style={{ height: bottomH }}>
+            <div className="row-between" style={{ marginBottom: 6 }}>
+              <div className="row-gap">
+                {[
+                  ["blotter", `Trade Blotter (${activeRun?.fills?.length || 0})`],
+                  ["jobs", `Run Queue (${activeJobs.length})`],
+                  ["risk", `Risk Events (${riskRes?.eval?.gate?.risk_events?.length || 0})`],
+                  ["trials", `Global Trial Log (${trialLog.total_attempts})`],
+                  ["journal", `Research Journal (${journal.length})`],
+                  ["workspaces", `Saved Layouts (${workspaces.length})`],
+                ].map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={bottomTab === id}
+                    onClick={() => setBottomTab(id as any)}
+                  >
+                    {lbl}
+                  </button>
+                ))}
+              </div>
+              {activeRun?.ledger && bottomTab === "blotter" && (
+                <small className="mono">Click any fill row to highlight &amp; zoom candlestick bar</small>
               )}
-              {run.actions.length > 0 && (
-                <section>
-                  <h2>Corporate actions</h2>
-                  <Grid
-                    rows={run.actions}
-                    select={(n) => {
-                      setBar(n);
-                      setView(run.members ? "Equity" : "Price");
+            </div>
+
+            {bottomTab === "blotter" && (
+              <VirtualGrid
+                title={activeRun?.members ? "Bar Ledger" : "Simulated Fills"}
+                height={bottomH - 52}
+                emptyText="Execute a backtest to populate simulated fills & bar ledger."
+                rows={activeRun ? (activeRun.fills?.length ? activeRun.fills : activeRun.ledger || []) : []}
+                onSelectRow={(row) => {
+                  const barIdx = Number(row.fill_bar ?? row.bar ?? 0);
+                  setFocusBar(barIdx);
+                  setActiveTab("backtest");
+                  if (!activeRun?.members) setChartView("Price");
+                }}
+              />
+            )}
+
+            {bottomTab === "jobs" && (
+              <div className="stack-xs">
+                <table>
+                  <thead>
+                    <tr><th>Job ID</th><th>Kind</th><th>Status</th><th>Progress</th><th>Message</th><th>Action</th></tr>
+                  </thead>
+                  <tbody>
+                    {!activeJobs.length && <tr><td colSpan={6} className="empty-state">No background jobs submitted.</td></tr>}
+                    {activeJobs.map((j) => (
+                      <tr key={j.job_id}>
+                        <td>{j.job_id.slice(0, 10)}</td>
+                        <td>{j.kind}</td>
+                        <td>{j.status}</td>
+                        <td>{Math.round((j.progress || 0) * 100)}%</td>
+                        <td>{j.message}</td>
+                        <td>
+                          {(j.status === "queued" || j.status === "running") && (
+                            <button type="button" className="btn-xs" onClick={() => cancelJobAction(j.job_id)}>
+                              Cancel Job
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+
+            {bottomTab === "risk" && (
+              <VirtualGrid
+                title="Independent Risk Gate Audit Log"
+                height={bottomH - 52}
+                emptyText="Run Risk & Stress Check (F5) to inspect rule verdicts."
+                rows={riskRes?.eval?.gate?.risk_events || []}
+              />
+            )}
+
+            {bottomTab === "trials" && (
+              <VirtualGrid
+                title="Global Persistent Trial Registry"
+                height={bottomH - 52}
+                rows={(trialLog.items || []).map((t: any) => ({
+                  attempt_id: t.attempt_id.slice(0, 10),
+                  strategy: t.strategy_id,
+                  status: t.status,
+                  params: JSON.stringify(t.params),
+                  created_at: t.created_at,
+                }))}
+              />
+            )}
+
+            {bottomTab === "journal" && (
+              <div className="stack-xs">
+                <div className="row-gap">
+                  <input
+                    placeholder="Search journal..."
+                    value={journalSearch}
+                    onChange={async (e) => {
+                      setJournalSearch(e.target.value);
+                      setJournal(await api<any[]>(`ic/journal?q=${encodeURIComponent(e.target.value)}`));
                     }}
                   />
-                </section>
+                  <input placeholder="Note title" value={newNoteTitle} onChange={(e) => setNewNoteTitle(e.target.value)} />
+                  <input placeholder="Research observation / link to run" value={newNoteBody} onChange={(e) => setNewNoteBody(e.target.value)} style={{ flex: 1 }} />
+                  <button type="button" onClick={addJournalNote}>Add Note</button>
+                </div>
+                <VirtualGrid title="Research Journal Entries" height={bottomH - 85} rows={journal} />
+              </div>
+            )}
+
+            {bottomTab === "workspaces" && (
+              <div className="stack-xs">
+                <div className="row-gap">
+                  <input value={wsName} onChange={(e) => setWsName(e.target.value)} placeholder="Workspace name" />
+                  <button type="button" className="btn-primary" onClick={saveWorkspaceAction}>Save Current Layout &amp; Notes</button>
+                </div>
+                <VirtualGrid
+                  title="Saved Workspaces (Click to restore)"
+                  height={bottomH - 85}
+                  rows={workspaces}
+                  onSelectRow={(ws: any) => {
+                    const l = ws.layout || {};
+                    if (l.leftW) setLeftW(l.leftW);
+                    if (l.rightW) setRightW(l.rightW);
+                    if (l.bottomH) setBottomH(l.bottomH);
+                    if (l.activeTab) setActiveTab(l.activeTab);
+                    if (typeof l.lakhCrore === "boolean") setLakhCrore(l.lakhCrore);
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        </section>
+
+        {!maximizeCenter && (
+          <>
+            <div className="splitter-v" onMouseDown={(e) => startDrag("right", e.clientX, rightW)} />
+            <aside className="pane-right" style={{ width: rightW }}>
+              <h2>Parameters &amp; Execution</h2>
+              <label>
+                Active Strategy
+                <select value={primaryStrategy} onChange={(e) => setPrimaryStrategy(e.target.value)}>
+                  {baselines.map((b) => <option key={b} value={b}>{b}</option>)}
+                  {strategies.map((s) => (
+                    <option key={s.strategy_id} value={s.strategy_id}>
+                      {s.strategy_id} {s.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {!primaryStrategy.startsWith("S") ? (
+                <div className="grid-2">
+                  <label>Fast <input type="number" min={2} max={200} value={fast} onChange={(e) => setFast(+e.target.value)} /></label>
+                  <label>Slow <input type="number" min={2} max={400} value={slow} onChange={(e) => setSlow(+e.target.value)} /></label>
+                </div>
+              ) : (
+                <label>
+                  Plugin Params (JSON)
+                  <textarea rows={3} value={customParamsJson} onChange={(e) => setCustomParamsJson(e.target.value)} />
+                </label>
               )}
-              <footer>
-                Run {run.id} · Dataset {run.config.dataset}
-              </footer>
-            </>
-          )}
-        </article>
-      </main>
-    </>
+
+              <label>
+                Capital (INR)
+                <input type="number" min={1000} step={10000} value={capital} onChange={(e) => setCapital(+e.target.value)} />
+              </label>
+
+              <div className="grid-2">
+                <label>
+                  Engine Mode
+                  <select value={execMode} onChange={(e) => setExecMode(e.target.value as any)}>
+                    <option value="vectorised">vectorised</option>
+                    <option value="event">event</option>
+                  </select>
+                </label>
+                <label>
+                  Position Policy
+                  <select value={shortPolicy} onChange={(e) => setShortPolicy(e.target.value as any)}>
+                    <option value="LONG_ONLY">LONG_ONLY</option>
+                    <option value="INTRADAY">INTRADAY</option>
+                    <option value="FUTURES">FUTURES</option>
+                  </select>
+                </label>
+              </div>
+
+              <label>
+                India Cost Schedule
+                <select value={costModel} onChange={(e) => setCostModel(e.target.value)}>
+                  <option value="india_delivery">india_delivery</option>
+                  <option value="india_intraday">india_intraday</option>
+                  <option value="india_futures">india_futures</option>
+                  <option value="india_options">india_options</option>
+                  <option value="upstox_delivery">upstox_delivery</option>
+                  <option value="zero">zero (gross baseline)</option>
+                </select>
+              </label>
+
+              <label>
+                Cost Basis Mode
+                <select value={costMode} onChange={(e) => setCostMode(e.target.value)}>
+                  <option value="ILLUSTRATIVE">ILLUSTRATIVE</option>
+                  <option value="USER_CONFIGURED">USER_CONFIGURED</option>
+                  <option value="VERIFIED_HISTORICAL">VERIFIED_HISTORICAL</option>
+                </select>
+              </label>
+
+              <div className="grid-2">
+                <label>
+                  Slippage Model
+                  <select value={slipModel} onChange={(e) => setSlipModel(e.target.value)}>
+                    <option value="none">none</option>
+                    <option value="fixed_bps">fixed_bps</option>
+                    <option value="vol_scaled">vol_scaled</option>
+                    <option value="sqrt_impact">sqrt_impact</option>
+                  </select>
+                </label>
+                <label>
+                  Slip Bps / Delay
+                  <div className="grid-2">
+                    <input type="number" min={0} value={slipBps} onChange={(e) => setSlipBps(+e.target.value)} />
+                    <input type="number" min={0} max={10} value={delayBars} onChange={(e) => setDelayBars(+e.target.value)} />
+                  </div>
+                </label>
+              </div>
+
+              <label className="inline-check">
+                <input type="checkbox" checked={adjusted} disabled={!activeDs?.has_actions} onChange={(e) => setAdjusted(e.target.checked)} />
+                Corporate action adjusted
+              </label>
+              <label className="inline-check">
+                <input type="checkbox" checked={respectHoldout} onChange={(e) => setRespectHoldout(e.target.checked)} />
+                Exclude locked holdout partition
+              </label>
+
+              <div className="stack-xs" style={{ marginTop: 10 }}>
+                <button type="button" className="btn-primary" disabled={!datasetId || busy} onClick={() => executeBacktest()}>
+                  {busy ? "Executing..." : "Run Backtest (Sync)"}
+                </button>
+                <button type="button" disabled={!datasetId} onClick={enqueueBackgroundRun}>
+                  Queue Background Job (Cancelable)
+                </button>
+                <button type="button" disabled={!datasetId || busy} onClick={() => runSignalDiagnostics(["winsorise", "z_score"])}>
+                  Quick IC Diagnostics
+                </button>
+              </div>
+            </aside>
+          </>
+        )}
+      </div>
+    </div>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
+
+createRoot(document.getElementById("root")!).render(<TerminalApp />);

@@ -84,8 +84,10 @@ def list_strategies(
             meta["available"] = avail["available"]
             meta["missing_datasets"] = avail["missing_datasets"]
             meta["required_history_bars"] = avail.get("required_history_bars", plug.warmup_bars)
+            meta["minimum_symbols"] = avail.get("minimum_symbols", 1)
             meta["observed_max_bars"] = avail.get("observed_max_bars", 0)
             meta["observed_instruments"] = avail.get("observed_instruments", 0)
+            meta["usable_instruments"] = avail.get("usable_instruments", 0)
             meta["recommended_scopes"] = avail.get("recommended_scopes", [])
         else:
             missing_req = [
@@ -102,8 +104,10 @@ def list_strategies(
             meta["available"] = not bool(missing_req)
             meta["missing_datasets"] = missing_req
             meta["required_history_bars"] = plug.warmup_bars
+            meta["minimum_symbols"] = 4 if "universe_constituents" in plug.required_datasets else (2 if "multi_symbol" in plug.required_datasets else 1)
             meta["observed_max_bars"] = 0
             meta["observed_instruments"] = 0
+            meta["usable_instruments"] = 0
             meta["recommended_scopes"] = ["NIFTY_200"]
         rows.append(meta)
     return rows

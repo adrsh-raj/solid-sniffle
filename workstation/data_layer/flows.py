@@ -516,11 +516,37 @@ def rebuild_auxiliary_capabilities(
                 [now_iso],
             )
 
+        # 4. Index Valuations (sampled reference vs daily official)
+        val_stats = conn.execute(
+            "SELECT count(*), min(session_date), max(session_date), max(quality_disposition) FROM index_valuations"
+        ).fetchone()
+        if val_stats and int(val_stats[0] or 0) > 0:
+            disp_v = str(val_stats[3] or "REFERENCE_ONLY")
+            info_val = {
+                "available": disp_v == "VALID",
+                "reference_only": disp_v != "VALID",
+                "rows": int(val_stats[0]),
+                "start": str(val_stats[1]),
+                "end": str(val_stats[2]),
+                "units": "P/E & P/B (times), DivYield (%)",
+                "ingested_at": now_iso,
+            }
+            cur["index_valuations"] = info_val
+            st_lbl = "AVAILABLE" if disp_v == "VALID" else "REFERENCE_ONLY"
+            conn.execute(
+                "INSERT OR REPLACE INTO dataset_capabilities VALUES ('index_valuations', ?, ?, NULL, ?, ?, ?, ?)",
+                [st_lbl, json.dumps(info_val), str(val_stats[1]), str(val_stats[2]), st_lbl, now_iso],
+            )
+
         conn.execute(
             "INSERT OR REPLACE INTO reference_configs VALUES ('optional_datasets', ?, ?)",
             [json.dumps(cur), now_iso],
         )
-        return {"fii_dii_daily_sessions": len(daily_dates), "fno_participant_oi_sessions": part_oi_days}
+        return {
+            "fii_dii_daily_sessions": len(daily_dates),
+            "fno_participant_oi_sessions": part_oi_days,
+            "index_valuation_rows": int(val_stats[0] or 0) if val_stats else 0,
+        }
 
     if db is not None:
         return _run(db)

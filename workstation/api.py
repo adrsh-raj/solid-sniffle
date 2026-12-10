@@ -263,6 +263,7 @@ def strategy():
 @app.get("/api/strategies")
 def list_all_strategies(
     dataset_id: Annotated[str | None, Query()] = None,
+    symbol: Annotated[str | None, Query()] = None,
     position_mode: Annotated[ShortLegPolicy, Query()] = "LONG_ONLY",
 ):
     bars_sample = None
@@ -272,6 +273,8 @@ def list_all_strategies(
         meta, bars_sample, sector_map = _load_dataset_bars_and_sectors(
             dataset_id, columns=["timestamp", "symbol", "instrument_id", "oi", "sector", "in_universe"]
         )
+        if symbol and bars_sample is not None and not bars_sample.empty:
+            bars_sample = bars_sample[bars_sample["symbol"].astype(str) == symbol].reset_index(drop=True)
     opt = load_auxiliary_optional_data(
         bars_sample if bars_sample is not None else pd.DataFrame(),
         is_synthetic=bool(meta.get("synthetic", True)),
@@ -281,6 +284,7 @@ def list_all_strategies(
     return {
         "strategies": list_strategies(bars_sample, opt, position_mode=position_mode),
         "baseline_strategies": ["MA crossover", "Channel breakout", "Channel reversal"],
+        "data_revision": get_data_revision_token(data.ROOT),
     }
 
 
@@ -787,7 +791,10 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                         position_mode=req.short_leg_policy,
                     )
                     if not sig_res["available"]:
-                        raise ValueError(sig_res["data_status"])
+                        rsn = sig_res.get("status_reason") or ""
+                        raise ValueError(
+                            f"{sig_res['data_status']} | {rsn}" if rsn else str(sig_res["data_status"])
+                        )
                     sf = sig_res["signals"]
                     plugin_diag = _sanitize_json_numbers(
                         {

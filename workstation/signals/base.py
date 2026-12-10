@@ -662,6 +662,17 @@ class StrategyPlugin:
             if self.output_type == "overlay"
             else (["NIFTY_200", "SECTOR:IT", "SECTOR:Banks"] if "multi_symbol" in self.required_datasets else ["SINGLE:INFY", "NIFTY_200", "INDEX"])
         )
+        min_syms = 4 if "universe_constituents" in self.required_datasets else (2 if "multi_symbol" in self.required_datasets else 1)
+        if bars is None or bars.empty:
+            usable_syms = 0
+        elif "open_interest" in self.required_datasets and any(
+            str(m).startswith("open_interest") for m in missing
+        ):
+            usable_syms = 0
+        elif "in_universe" in bars.columns:
+            usable_syms = int(bars.loc[bars["in_universe"].fillna(True).astype(bool), "symbol"].nunique())
+        else:
+            usable_syms = n_syms
 
         if missing:
             return {
@@ -671,8 +682,10 @@ class StrategyPlugin:
                 "available": False,
                 "missing_datasets": missing,
                 "required_history_bars": int(self.warmup_bars),
+                "minimum_symbols": min_syms,
                 "observed_max_bars": max_sym_bars,
                 "observed_instruments": n_syms,
+                "usable_instruments": usable_syms,
                 "timeframe_detected": "intraday" if intraday_flag else "1d",
                 "recommended_scopes": recommended_scopes,
                 "variant": "blocked_missing_data",
@@ -684,8 +697,10 @@ class StrategyPlugin:
             "available": True,
             "missing_datasets": [],
             "required_history_bars": int(self.warmup_bars),
+            "minimum_symbols": min_syms,
             "observed_max_bars": max_sym_bars,
             "observed_instruments": n_syms,
+            "usable_instruments": usable_syms,
             "timeframe_detected": "intraday" if intraday_flag else "1d",
             "recommended_scopes": recommended_scopes,
             "variant": position_mode.lower() if self.short_leg_policy_applies else "standard",
@@ -743,6 +758,11 @@ class StrategyPlugin:
                 "version": self.version,
                 "implementation_status": self.implementation_status,
                 "data_status": avail["data_status"],
+                "readiness_state": avail.get("readiness_state"),
+                "status_reason": avail.get("status_reason"),
+                "minimum_symbols": avail.get("minimum_symbols"),
+                "observed_instruments": avail.get("observed_instruments"),
+                "usable_instruments": avail.get("usable_instruments"),
                 "available": False,
                 "position_mode": position_mode,
                 "output_type": self.output_type,

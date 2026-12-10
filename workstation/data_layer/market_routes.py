@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 import threading
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, Literal
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import data
@@ -24,8 +25,15 @@ from .market_store import (
     assemble_scope_dataset,
     get_market_coverage_matrix,
     get_market_summary,
+    market_root,
 )
 from .reference import get_linkage_graph
+from .reference_bundle import (
+    fetch_incremental_fred_india_macro,
+    get_data_inventory,
+    get_series_samples,
+    import_reference_bundle,
+)
 
 IST = ZoneInfo("Asia/Kolkata")
 router = APIRouter(prefix="/api")
@@ -525,3 +533,84 @@ def incremental_update_endpoint():
 
     threading.Thread(target=_bg_aux, daemon=True).start()
     return {"status": "started", "from_date": from_d, "to_date": yesterday, "jobs": [j_idx, j_n200]}
+
+
+@router.get("/market/data-inventory")
+def market_data_inventory_endpoint(
+    source: str | None = Query(None),
+    series_id: str | None = Query(None),
+    year: int | None = Query(None, ge=1900, le=2100),
+    quality_disposition: str | None = Query(None),
+):
+    return get_data_inventory(
+        source_filter=source or None,
+        series_filter=series_id or None,
+        year_filter=year,
+        quality_filter=quality_disposition or None,
+        root=data.ROOT,
+    )
+
+
+@router.get("/market/series-samples")
+def market_series_samples_endpoint(
+    series_id: str = Query(...),
+    year: int | None = Query(None, ge=1900, le=2100),
+    limit: int = Query(25, ge=1, le=200),
+):
+    return get_series_samples(series_id, year=year, limit=limit, root=data.ROOT)
+
+
+@router.post("/market/import-reference-bundle")
+async def import_reference_bundle_endpoint(
+    file: UploadFile | None = File(None),
+    bundle_name: str | None = Form(None),
+):
+    m_pack_dir = market_root(data.ROOT) / "raw" / "reference_pack"
+    ws_pack_dir = Path(data.ROOT) / "market" / "raw" / "reference_pack"
+    if file is not None:
+        raw_bytes = await file.read()
+        if not raw_bytes:
+            raise HTTPException(422, "Uploaded ZIP is empty")
+        safe_name = Path(file.filename or "QuantDesk_India_Historical_Reference.zip").name
+        m_pack_dir.mkdir(parents=True, exist_ok=True)
+        (m_pack_dir / safe_name).write_bytes(raw_bytes)
+        source: bytes | Path = raw_bytes
+        eff_name = safe_name
+    else:
+        req_name = Path(bundle_name or "QuantDesk_India_Historical_Reference.zip").name
+        found: Path | None = None
+        for d in (m_pack_dir, ws_pack_dir):
+            candidate = (d / req_name).resolve()
+            if candidate.is_relative_to(d.resolve()) and candidate.is_file():
+                found = candidate
+                break
+        if found is None:
+            raise HTTPException(404, f"Reference bundle not found in workspace: {req_name}. Upload a ZIP file first.")
+        source = found
+        eff_name = req_name
+
+    try:
+        res = import_reference_bundle(source, bundle_name=eff_name, root=data.ROOT)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return res
+
+
+@router.post("/market/sources/{source_key}/refresh")
+def refresh_market_source_endpoint(source_key: str):
+    key = source_key.strip().lower()
+    try:
+        if key == "macro_fred_yahoo":
+            res = sync_macro_and_cross_asset_series(root=data.ROOT)
+            return {"source_key": key, "status": "ok", "result": res}
+        if key == "fred_oecd_india_rates":
+            res = fetch_incremental_fred_india_macro(root=data.ROOT)
+            return {"source_key": key, "status": res.get("status", "ok"), "result": res}
+        if key in ("nse_fao_participant_oi", "nse_fo_bhavcopy", "nse_delivery_daily"):
+            res = sync_nse_aux_archives_and_reconcile(lookback_sessions=5, root=data.ROOT)
+            return {"source_key": key, "status": "ok", "result": res}
+    except Exception as exc:
+        return {"source_key": key, "status": "failed", "error": str(exc)}
+    raise HTTPException(400, f"Per-source refresh not supported for '{source_key}'; import official ZIP/CSV instead.")

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtInr, fmtNum } from "../api";
 import { Dataset } from "./DataFeeds";
 import { EChartBox } from "./EChartBox";
@@ -1022,13 +1022,87 @@ export function DataRegistryPanel({
   const [covIssue, setCovIssue] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // P1/P2 Inventory, Bundle Importer, Sample Viewer & Per-Source State
+  const [invData, setInvData] = useState<any>({ series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} });
+  const [invSource, setInvSource] = useState("");
+  const [invSeriesFilter, setInvSeriesFilter] = useState("");
+  const [invYear, setInvYear] = useState("");
+  const [invQuality, setInvQuality] = useState("");
+  const [selectedSampleSid, setSelectedSampleSid] = useState("BIS_IN_POLICY_RATE");
+  const [sampleYear, setSampleYear] = useState("");
+  const [sampleRows, setSampleRows] = useState<any[]>([]);
+  const [bundleStatus, setBundleStatus] = useState("");
+  const [sourceRefreshMsg, setSourceRefreshMsg] = useState("");
+  const [sourceBusyKey, setSourceBusyKey] = useState<string | null>(null);
+  const zipInputRef = useRef<HTMLInputElement>(null);
+
+  async function refreshInventory() {
+    const iq = new URLSearchParams();
+    if (invSource.trim()) iq.set("source", invSource.trim());
+    if (invSeriesFilter.trim()) iq.set("series_id", invSeriesFilter.trim());
+    if (invYear.trim()) iq.set("year", invYear.trim());
+    if (invQuality) iq.set("quality_disposition", invQuality);
+    const inv = await api<any>(`market/data-inventory?${iq.toString()}`);
+    setInvData(inv || { series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} });
+  }
+
+  async function loadSamples(sid = selectedSampleSid, yr = sampleYear) {
+    if (!sid) return;
+    try {
+      const q = new URLSearchParams({ series_id: sid, limit: "25" });
+      if (yr.trim()) q.set("year", yr.trim());
+      const res = await api<{ samples: any[]; count: number }>(`market/series-samples?${q.toString()}`);
+      setSampleRows(res.samples || []);
+    } catch (e) {
+      onError(String(e));
+    }
+  }
+
+  async function importZipBundle(file?: File) {
+    setBusy(true);
+    setBundleStatus("");
+    try {
+      const fd = new FormData();
+      if (file) fd.append("file", file);
+      else fd.append("bundle_name", "QuantDesk_India_Historical_Reference.zip");
+      const res = await api<any>("market/import-reference-bundle", { method: "POST", body: fd });
+      setBundleStatus(
+        `${res.status?.toUpperCase()}: bundle=${String(res.bundle_id || "").slice(0, 12)} | valid=${res.valid_rows} | rejected=${res.rejected_rows} | coverage_match=${String(res.coverage_match)} | series=${res.series_count}`,
+      );
+      await refreshRegistries();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function refreshSingleSource(sourceKey: string) {
+    setSourceBusyKey(sourceKey);
+    setSourceRefreshMsg("");
+    try {
+      const res = await api<any>(`market/sources/${sourceKey}/refresh`, { method: "POST" });
+      setSourceRefreshMsg(`${sourceKey}: ${res.status}${res.error ? ` — ${res.error}` : ""}`);
+      await refreshRegistries();
+    } catch (e) {
+      setSourceRefreshMsg(`${sourceKey}: failed — ${String(e)}`);
+    } finally {
+      setSourceBusyKey(null);
+    }
+  }
+
   async function refreshRegistries() {
     try {
       const q = new URLSearchParams({ timeframe: covTf, limit: "300" });
       if (covUni) q.set("universe_id", covUni);
       if (covSector) q.set("sector", covSector);
       if (covIssue) q.set("filter_issue", covIssue);
-      const [c, cl, fm, sm, cv, qr, rc, os, uv, jb] = await Promise.all([
+      const iq = new URLSearchParams();
+      if (invSource.trim()) iq.set("source", invSource.trim());
+      if (invSeriesFilter.trim()) iq.set("series_id", invSeriesFilter.trim());
+      if (invYear.trim()) iq.set("year", invYear.trim());
+      if (invQuality) iq.set("quality_disposition", invQuality);
+      const [c, cl, fm, sm, cv, qr, rc, os, uv, jb, inv] = await Promise.all([
         api<{ capabilities: any[] }>("capabilities"),
         api<{ calendars: any[] }>("calendars"),
         api<{ schedules: any[] }>("cost-models"),
@@ -1039,6 +1113,7 @@ export function DataRegistryPanel({
         api<{ schemas: any[] }>("market/optional-schemas"),
         api<{ universes: any[]; sectors: string[] }>("market/universes"),
         api<{ jobs: any[] }>("data/jobs"),
+        api<any>(`market/data-inventory?${iq.toString()}`).catch(() => ({ series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} })),
       ]);
       setCaps(c.capabilities || []);
       setCals(cl.calendars || []);
@@ -1051,6 +1126,10 @@ export function DataRegistryPanel({
       setUniverses((uv.universes || []).map((u: any) => u.universe_id));
       setSectorsList(uv.sectors || []);
       setDlJobs(jb.jobs || []);
+      setInvData(inv || { series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} });
+      if (selectedSampleSid) {
+        await loadSamples(selectedSampleSid, sampleYear);
+      }
     } catch (e) {
       onError(String(e));
     }
@@ -1059,6 +1138,14 @@ export function DataRegistryPanel({
   useEffect(() => {
     refreshRegistries();
   }, [covTf, covUni, covSector, covIssue]);
+
+  useEffect(() => {
+    refreshInventory().catch(() => undefined);
+  }, [invSource, invSeriesFilter, invYear, invQuality]);
+
+  useEffect(() => {
+    if (selectedSampleSid) loadSamples(selectedSampleSid, sampleYear);
+  }, [selectedSampleSid, sampleYear]);
 
   useEffect(() => {
     const active = dlJobs.filter((j) => j.status === "queued" || j.status === "running");
@@ -1150,10 +1237,54 @@ export function DataRegistryPanel({
             <div className="kpi-box"><small>TIMEFRAMES</small><b>{(summary.timeframes || []).map((t: any) => `${t.timeframe}:${t.instruments}`).join(" · ") || "—"}</b></div>
             <div className="kpi-box"><small>DISK USAGE / FREE</small><b>{summary.disk_used_mb} MB / {summary.disk_free_gb} GB</b></div>
             <div className="kpi-box"><small>VERIFIED CALENDARS</small><b>{(summary.calendars_registered || []).filter((c: any) => c.status === "VERIFIED").length} yrs</b></div>
-            <div className="kpi-box"><small>MACRO / FII / FO-OI / DELIV</small><b>{summary.auxiliary_counts?.macro_series ?? 0} / {summary.auxiliary_counts?.fii_dii_days ?? 0}d / {summary.auxiliary_counts?.fno_bhav_rows ?? 0} / {summary.auxiliary_counts?.delivery_rows ?? 0}</b></div>
+            <div className="kpi-box"><small>DAILY CASH / PART-OI (CONTRACTS)</small><b>{summary.auxiliary_counts?.fii_dii_cash_days ?? 0}d INR Cr / {summary.auxiliary_counts?.participant_oi_days ?? 0}d Ctr</b></div>
+            <div className="kpi-box"><small>MONTHLY REF CASH / IDX VALUATIONS</small><b>{summary.auxiliary_counts?.fii_dii_monthly_months ?? 0}m / {summary.auxiliary_counts?.index_valuation_rows ?? 0} rows</b></div>
             <div className="kpi-box"><small>QUARANTINE / RECON</small><b>{summary.quarantined_anomalies ?? 0} / {Object.entries(summary.reconciliation_summary || {}).map(([k, v]) => `${k}:${v}`).join(",") || "0"}</b></div>
           </div>
         )}
+
+        {/* Historical Reference Bundle Importer & Receipts */}
+        <div className="panel-card" style={{ marginTop: 8, background: "#070c11" }}>
+          <div className="row-between">
+            <div>
+              <strong>Historical Reference Pack Import (Validated Staging → REFERENCE_ONLY)</strong>
+              <small style={{ display: "block", color: "#94a3b8" }}>
+                Validates observations SHA-256, unique keys, coverage.csv, and units without promoting monthly/unverified timestamps into daily S17/S18 signals.
+              </small>
+            </div>
+            <div className="row-gap">
+              <input
+                ref={zipInputRef}
+                type="file"
+                accept=".zip"
+                data-testid="reference-zip-input"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) importZipBundle(f);
+                }}
+              />
+              <button
+                type="button"
+                className="btn-primary"
+                data-testid="import-workspace-bundle-btn"
+                disabled={busy}
+                onClick={() => importZipBundle()}
+              >
+                Import Workspace Reference Pack
+              </button>
+            </div>
+          </div>
+          {bundleStatus && (
+            <div className="ok-txt" data-testid="bundle-import-status" style={{ marginTop: 6 }}>
+              {bundleStatus}
+            </div>
+          )}
+          {(invData.bundles || []).length > 0 && (
+            <small className="mono" style={{ display: "block", marginTop: 6, color: "#cbd5e1" }}>
+              Imported Bundle(s): {(invData.bundles || []).map((b: any) => `${b.bundle_name} (${b.snapshot_date} · valid ${b.valid_rows}/${b.total_rows} · coverage_match=${b.coverage_match})`).join(" | ")}
+            </small>
+          )}
+        </div>
 
         {activeDataset && (
           <div className="kpi-strip" style={{ marginTop: 6 }}>
@@ -1246,6 +1377,149 @@ export function DataRegistryPanel({
             {latestJob.error_summary && <div className="warn-banner" style={{ marginTop: 4 }}>{latestJob.error_summary}</div>}
           </div>
         )}
+      </div>
+
+      {/* Independent Per-Source Readiness & Retries (F8) */}
+      <div className="panel-card" data-testid="f8-source-cards">
+        <div className="row-between">
+          <h3>Provider Sources (Independent Quality &amp; Refresh)</h3>
+          {sourceRefreshMsg && <small className="mono">{sourceRefreshMsg}</small>}
+        </div>
+        <div className="grid-3" style={{ marginTop: 6 }}>
+          {(invData.sources || []).map((src: any) => {
+            const pillClass =
+              src.status === "VERIFIED" || src.status === "VERIFIED_CONTRACTS"
+                ? "badge-green"
+                : src.status === "REFERENCE_ONLY"
+                  ? "badge-amber"
+                  : "badge-red";
+            return (
+              <div
+                key={src.source_key}
+                className="panel-card"
+                data-testid={`source-card-${src.source_key}`}
+                style={{ padding: 8, background: "#070c11" }}
+              >
+                <div className="row-between">
+                  <strong style={{ fontSize: 12 }}>{src.label}</strong>
+                  <span className={`badge ${pillClass}`}>{src.status}</span>
+                </div>
+                <small className="mono" style={{ display: "block", marginTop: 4, color: "#94a3b8" }}>
+                  Series: {src.series_count} · Rows: {fmtNum(src.total_rows, 0)} · Span: {src.min_date || "—"} .. {src.max_date || "—"}
+                </small>
+                <div className="row-between" style={{ marginTop: 4 }}>
+                  <small className="mono" style={{ color: "#64748b" }}>
+                    Refresh: {src.last_refresh ? String(src.last_refresh).slice(0, 19) : "never"}
+                  </small>
+                  {src.can_refresh && (
+                    <button
+                      type="button"
+                      className="btn-xs"
+                      disabled={sourceBusyKey === src.source_key}
+                      onClick={() => refreshSingleSource(src.source_key)}
+                    >
+                      {sourceBusyKey === src.source_key ? "Refreshing..." : "Retry / Refresh"}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* "Mere Paas Kya Data Hai?" Series Inventory & Samples Viewer */}
+      <div className="panel-card" data-testid="f8-data-inventory">
+        <div className="row-between">
+          <h3>Data Inventory — Mere Paas Kya Data Hai? ({(invData.series || []).length} / {invData.total_series_count ?? 0} series)</h3>
+          <div className="row-gap">
+            <input
+              placeholder="Filter series..."
+              aria-label="Filter series"
+              value={invSeriesFilter}
+              onChange={(e) => setInvSeriesFilter(e.target.value)}
+            />
+            <input
+              placeholder="Filter source..."
+              aria-label="Filter source"
+              value={invSource}
+              onChange={(e) => setInvSource(e.target.value)}
+              style={{ width: 120 }}
+            />
+            <input
+              placeholder="Year (e.g. 2025)"
+              aria-label="Filter inventory year"
+              value={invYear}
+              onChange={(e) => setInvYear(e.target.value)}
+              style={{ width: 105 }}
+            />
+            <select value={invQuality} aria-label="Filter quality" onChange={(e) => setInvQuality(e.target.value)}>
+              <option value="">All Dispositions</option>
+              <option value="VALID">VALID (Promoted)</option>
+              <option value="REFERENCE_ONLY">REFERENCE_ONLY</option>
+            </select>
+          </div>
+        </div>
+        <VirtualGrid
+          title="Click any series row below to inspect sample values & publication timestamps"
+          height={250}
+          rows={(invData.series || []).map((r: any) => ({
+            series_id: r.series_id,
+            source: r.source,
+            frequency: r.frequency,
+            units: r.units,
+            min_date: r.min_date,
+            max_date: r.max_date,
+            valid_count: r.valid_count,
+            rejected_count: r.rejected_count,
+            latest_observation: r.latest_observation,
+            latest_publication: r.latest_publication,
+            gaps: r.gaps,
+            vintage_id: r.vintage_id,
+            quality_disposition: r.quality_disposition,
+            pit_status: r.pit_status,
+            consuming_strategies: r.consuming_strategies,
+          }))}
+          onSelectRow={(row) => setSelectedSampleSid(String(row.series_id))}
+        />
+
+        <div className="panel-card" style={{ marginTop: 8, background: "#070c11" }} data-testid="f8-samples-panel">
+          <div className="row-between">
+            <div className="row-gap">
+              <strong>Sample Values: {selectedSampleSid}</strong>
+              {[
+                "BIS_IN_POLICY_RATE",
+                "INDIRLTLT01STM",
+                "IRSTCI01INM156N",
+                "FII_DII_CASH_MONTHLY_MONEYCONTROL_SECONDARY",
+                "NIFTY_50_VALUATIONS",
+                "FNO_PARTICIPANT_OI",
+                "USDINR",
+              ].map((sid) => (
+                <button
+                  key={sid}
+                  type="button"
+                  className={`btn-xs ${selectedSampleSid === sid ? "btn-primary" : ""}`}
+                  onClick={() => setSelectedSampleSid(sid)}
+                >
+                  {sid}
+                </button>
+              ))}
+            </div>
+            <div className="row-gap">
+              <input
+                placeholder="Sample year..."
+                value={sampleYear}
+                onChange={(e) => setSampleYear(e.target.value)}
+                style={{ width: 100 }}
+              />
+              <button type="button" className="btn-xs" onClick={() => loadSamples(selectedSampleSid, sampleYear)}>
+                Reload Samples
+              </button>
+            </div>
+          </div>
+          <VirtualGrid title={`${selectedSampleSid} (${sampleRows.length} recent rows shown)`} height={175} rows={sampleRows} />
+        </div>
       </div>
 
       {/* Instrument x Year Coverage Matrix */}

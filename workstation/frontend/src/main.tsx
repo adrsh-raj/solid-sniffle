@@ -30,8 +30,10 @@ type StrategyCatalogItem = {
   readiness_state?: string;
   status_reason?: string;
   required_history_bars?: number;
+  minimum_symbols?: number;
   observed_max_bars?: number;
   observed_instruments?: number;
+  usable_instruments?: number;
   recommended_scopes?: string[];
   search_space?: Record<string, any>;
 };
@@ -102,7 +104,11 @@ function TerminalApp() {
   const [scopeTimeframe, setScopeTimeframe] = useState("1d");
   const [scopeStart, setScopeStart] = useState("2016-01-01");
   const [scopeEnd, setScopeEnd] = useState("2026-12-08");
+  const [universePolicy, setUniversePolicy] = useState<"AUTO" | "HISTORICAL_PIT" | "CURRENT_BASKET_EXPLORATORY">("AUTO");
+  const [allowPreEntryWarmup, setAllowPreEntryWarmup] = useState(false);
   const [assemblyInfo, setAssemblyInfo] = useState<any>(null);
+  const [dataRevision, setDataRevision] = useState("");
+  const [blockedRunReason, setBlockedRunReason] = useState("");
   const [symSearch, setSymSearch] = useState("");
   const [selectedSymbol, setSelectedSymbol] = useState("");
   const [selectedStrategies, setSelectedStrategies] = useState<string[]>(["MA crossover"]);
@@ -217,12 +223,15 @@ function TerminalApp() {
     }
   }
 
-  async function refreshStrategiesCatalog(dsId: string, modeVal = shortPolicy) {
+  async function refreshStrategiesCatalog(dsId: string, modeVal = shortPolicy, symVal = selectedSymbol) {
     try {
-      const q = dsId ? `?dataset_id=${dsId}&position_mode=${modeVal}` : `?position_mode=${modeVal}`;
-      const res = await api<{ strategies: StrategyCatalogItem[]; baseline_strategies: string[] }>(`strategies${q}`);
+      const qs = new URLSearchParams({ position_mode: modeVal });
+      if (dsId) qs.set("dataset_id", dsId);
+      if (symVal) qs.set("symbol", symVal);
+      const res = await api<{ strategies: StrategyCatalogItem[]; baseline_strategies: string[]; data_revision?: string }>(`strategies?${qs.toString()}`);
       setStrategies(res.strategies || []);
       setBaselines(res.baseline_strategies || baselines);
+      if (res.data_revision) setDataRevision(res.data_revision);
     } catch {
       // Ignore transient catalog lookup errors before dataset exists
     }
@@ -233,13 +242,13 @@ function TerminalApp() {
   }, [includeSynthList]);
 
   useEffect(() => {
-    refreshStrategiesCatalog(datasetId, shortPolicy);
+    refreshStrategiesCatalog(datasetId, shortPolicy, selectedSymbol);
     if (datasetId) {
       api<any>(`validation/holdout/${datasetId}`)
         .then((hs) => setHoldoutBadge(hs.holdout_used_badge || "HOLDOUT LOCKED"))
         .catch(() => setHoldoutBadge("HOLDOUT LOCKED"));
     }
-  }, [datasetId, shortPolicy]);
+  }, [datasetId, selectedSymbol, shortPolicy]);
 
   // Function keys + Ctrl+K global navigation
   useEffect(() => {
@@ -296,6 +305,7 @@ function TerminalApp() {
     setSelectedSymbol("");
     setSigLab(null);
     setValRes(null);
+    setBlockedRunReason("");
     setErrorMsg("");
   }
 
@@ -318,6 +328,7 @@ function TerminalApp() {
     }
     setBusy(true);
     setErrorMsg("");
+    setBlockedRunReason("");
     try {
       const st = stratOverride || primaryStrategy;
       const pObj = st === primaryStrategy ? parsedParams() : st.startsWith("S") ? {} : { fast, slow };
@@ -363,7 +374,9 @@ function TerminalApp() {
       setTrialLog(tr);
       setSavedRuns(sr);
     } catch (e) {
-      setErrorMsg(String(e));
+      const msg = String(e);
+      setBlockedRunReason(msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
@@ -417,7 +430,9 @@ function TerminalApp() {
       setDatasets(dsList);
       selectDataset(ds);
     } catch (e) {
-      setErrorMsg(String(e));
+      const msg = String(e);
+      setBlockedRunReason(msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
@@ -444,7 +459,9 @@ function TerminalApp() {
       setSigLab(r);
       setActiveTab("signals");
     } catch (e) {
-      setErrorMsg(String(e));
+      const msg = String(e);
+      setBlockedRunReason(msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
@@ -470,7 +487,9 @@ function TerminalApp() {
       setActiveTab("risk");
       setBottomTab("risk");
     } catch (e) {
-      setErrorMsg(String(e));
+      const msg = String(e);
+      setBlockedRunReason(msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
@@ -501,7 +520,9 @@ function TerminalApp() {
       setTrialLog(await api<any>("trials"));
       setActiveTab("compare");
     } catch (e) {
-      setErrorMsg(String(e));
+      const msg = String(e);
+      setBlockedRunReason(msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
@@ -705,6 +726,8 @@ function TerminalApp() {
         symbols: syms,
         sectors: sc === "SECTOR" ? [scopeSector] : undefined,
         industries: sc === "INDUSTRY" && scopeIndustry ? [scopeIndustry] : undefined,
+        universe_policy: universePolicy,
+        allow_pre_entry_warmup: allowPreEntryWarmup,
         warmup_bars: activeStratMeta?.required_history_bars || 0,
       };
       const res = await api<any>("market/assemble", {
@@ -719,7 +742,9 @@ function TerminalApp() {
         selectDataset(res.dataset);
       }
     } catch (e) {
-      setErrorMsg(String(e));
+      const msg = String(e);
+      setBlockedRunReason(msg);
+      setErrorMsg(msg);
     } finally {
       setBusy(false);
     }
@@ -727,11 +752,15 @@ function TerminalApp() {
 
   function exportSelfContainedRunHtml() {
     if (!activeRun) return;
+    const prov = activeRun.provenance || {};
     const html = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>QuantDesk Report ${activeRun.id}</title>
 <style>body{font-family:monospace;background:#0a0f14;color:#e2e8f0;padding:24px;}table{border-collapse:collapse;width:100%;}th,td{border:1px solid #334155;padding:6px;}</style></head>
 <body><h1>QuantDesk Simulation Report (${activeRun.config?.strategy}) - RESEARCH / PAPER ONLY</h1>
 <p>Run ID: ${activeRun.id} | Dataset: ${activeRun.config?.dataset} | Synthetic: ${activeRun.synthetic}</p>
-<p>Provenance Badges: ${(activeRun.provenance?.badges || []).join(", ")}</p>
+<p>Membership Policy: ${prov.membership_policy || "direct"} | Membership Rev: ${prov.membership_revision || "n/a"} | Exploratory: ${String(!!prov.exploratory_only)}</p>
+<p>Data Revision: ${prov.data_revision || activeRun.config?.data_revision || "n/a"} | Cash Unit: ${prov.cash_unit || "INR crore"} | OI Unit: ${prov.derivatives_oi_unit || "contracts"} | Cost Mode: ${prov.cost_mode || "ILLUSTRATIVE"}</p>
+<p>Superseded: ${String(!!(activeRun.superseded || prov.superseded))} ${activeRun.superseded_reason ? `(${activeRun.superseded_reason})` : ""}</p>
+<p>Provenance Badges: ${(prov.badges || []).join(", ")}</p>
 <pre>${JSON.stringify(activeRun.metrics, null, 2)}</pre>
 <h2>Fills (${(activeRun.fills || []).length})</h2>
 <pre>${JSON.stringify((activeRun.fills || []).slice(0, 100), null, 2)}</pre></body></html>`;
@@ -848,12 +877,21 @@ function TerminalApp() {
             ? "CALENDAR: VERIFIED"
             : `UNVERIFIED CALENDAR (${activeDs?.quality?.calendar_state || "UNKNOWN"})`}
         </span>
+        {activeDs?.quality?.membership_policy && (
+          <span className={`badge ${activeDs.quality.pit_verified && !activeDs.quality.exploratory_only ? "badge-green" : "badge-amber"}`}>
+            {activeDs.quality.membership_policy}
+          </span>
+        )}
         {(indexScopeSelected || activeDs?.quality?.survivorship_warning) && (
           <span className="badge badge-red">SURVIVORSHIP RISK</span>
+        )}
+        {(activeRun?.superseded || activeRun?.provenance?.superseded) && (
+          <span className="badge badge-red">SUPERSEDED RUN</span>
         )}
         {activeStratMeta && !activeStratMeta.available && (
           <span className="badge badge-red">{activeStratMeta.data_status}</span>
         )}
+        {dataRevision && <span className="badge" data-testid="data-revision-badge">REV: {dataRevision.slice(0, 12)}</span>}
         <span className={`badge ${holdoutBadge.includes("LOCKED") ? "badge-green" : "badge-red"}`}>
           {holdoutBadge}
         </span>
@@ -1003,6 +1041,26 @@ function TerminalApp() {
                       <input type="date" value={scopeStart} onChange={(e) => setScopeStart(e.target.value)} />
                     </label>
                   </div>
+                  {indexScopeSelected && (
+                    <div className="stack-xs" style={{ marginTop: 4 }}>
+                      <label>
+                        Membership Policy
+                        <select value={universePolicy} onChange={(e) => setUniversePolicy(e.target.value as any)}>
+                          <option value="AUTO">AUTO (Historical PIT or Exploratory)</option>
+                          <option value="HISTORICAL_PIT">HISTORICAL_PIT (Strict Verified Only)</option>
+                          <option value="CURRENT_BASKET_EXPLORATORY">CURRENT_BASKET_EXPLORATORY</option>
+                        </select>
+                      </label>
+                      <label className="inline-check">
+                        <input
+                          type="checkbox"
+                          checked={allowPreEntryWarmup}
+                          onChange={(e) => setAllowPreEntryWarmup(e.target.checked)}
+                        />
+                        Allow pre-entry indicator warm-up
+                      </label>
+                    </div>
+                  )}
                   <button
                     type="button"
                     className="btn-primary"
@@ -1045,7 +1103,10 @@ function TerminalApp() {
                 </div>
               </details>
 
-              <h2 style={{ marginTop: 12 }}>3. Strategy Library (20 + 3)</h2>
+              <h2 style={{ marginTop: 12 }}>3. Active F1 Strategy vs F6 Compare</h2>
+              <small style={{ display: "block", color: "#94a3b8", marginBottom: 4 }}>
+                Authoritative F1 Strategy: <strong style={{ color: "#fbbf24" }}>{primaryStrategy}</strong> (click name). Checkboxes select F6 Batch Compare only.
+              </small>
               <div className="tree-list" style={{ maxHeight: 260 }}>
                 {baselines.map((b) => (
                   <div key={b} className="strategy-item">
@@ -1109,13 +1170,18 @@ function TerminalApp() {
             {activeTab === "backtest" && (
               <div className="stack-md">
                 {activeStratMeta ? (
-                  <div className="panel-card">
+                  <div className="panel-card" data-testid="f1-strategy-readiness-card">
                     <div className="row-between">
-                      <strong>SELECTED STRATEGY: {activeStratMeta.strategy_id} — {activeStratMeta.name} (v{activeStratMeta.version})</strong>
+                      <strong>ACTIVE F1 STRATEGY: {activeStratMeta.strategy_id} — {activeStratMeta.name} (v{activeStratMeta.version})</strong>
                       <div className="row-gap">
-                        <span className={activeStratMeta.available ? "ok-txt" : "bad-txt"}>
+                        <span className={activeStratMeta.available ? "ok-txt" : "bad-txt"} data-testid="f1-readiness-state">
                           {activeStratMeta.readiness_state || activeStratMeta.data_status}
                         </span>
+                        {!activeStratMeta.available && selectedSymbol && activeDs && activeDs.symbols.length >= (activeStratMeta.minimum_symbols || 4) && (
+                          <button type="button" className="btn-xs btn-primary" onClick={() => setSelectedSymbol("")}>
+                            Use All {activeDs.symbols.length} Symbols in Active Dataset
+                          </button>
+                        )}
                         {!activeStratMeta.available && (
                           <button type="button" className="btn-xs" onClick={() => { setScopeType("NIFTY_200"); assembleScopeAction("NIFTY_200"); }}>
                             Assemble NIFTY_200 (1d)
@@ -1123,16 +1189,25 @@ function TerminalApp() {
                         )}
                       </div>
                     </div>
-                    <small style={{ display: "block", marginTop: 3 }}>
-                      Requirement: {activeStratMeta.status_reason || activeStratMeta.data_status} | Hypothesis: {activeStratMeta.hypothesis}
+                    <small className="mono" style={{ display: "block", marginTop: 4, color: "#cbd5e1" }} data-testid="f1-counts-provenance">
+                      Dataset: {activeDs?.name || "none"} · Scope Policy: {activeDs?.quality?.membership_policy || "direct"} · Selected: {activeStratMeta.observed_instruments ?? 0} syms · Min Required: {activeStratMeta.minimum_symbols ?? 1} · Usable After Filter: {activeStratMeta.usable_instruments ?? 0} · Expected: {activeStratMeta.required_datasets.join(", ")} · Data Rev: {dataRevision || "n/a"}
+                    </small>
+                    <small style={{ display: "block", marginTop: 3 }} data-testid="f1-blocker-reason">
+                      {activeStratMeta.available ? "Status: " : "Blocker: "}{activeStratMeta.status_reason || activeStratMeta.data_status} | Hypothesis: {activeStratMeta.hypothesis}
                     </small>
                   </div>
                 ) : (
                   <div className="panel-card">
                     <div className="row-between">
-                      <strong>SELECTED STRATEGY: {primaryStrategy}</strong>
-                      <span className="ok-txt">READY ({activeDs ? `${activeDs.symbols.length} syms` : "pending dataset"})</span>
+                      <strong>ACTIVE F1 STRATEGY: {primaryStrategy}</strong>
+                      <span className="ok-txt">READY ({selectedSymbol ? `1 sym: ${selectedSymbol}` : activeDs ? `${activeDs.symbols.length} syms` : "pending dataset"} · Rev {dataRevision || "n/a"})</span>
                     </div>
+                  </div>
+                )}
+
+                {blockedRunReason && (
+                  <div className="err-banner" data-testid="blocked-run-banner" role="alert">
+                    <strong>BACKTEST BLOCKED ({primaryStrategy}):</strong> {blockedRunReason} — Blocked runs never produce synthetic zero-return equity results.
                   </div>
                 )}
 
@@ -1140,10 +1215,10 @@ function TerminalApp() {
                   <div className="warn-banner" data-testid="stale-run-banner">
                     <div className="row-between">
                       <span>
-                        <strong>STALE / PREVIOUS RUN RESULT:</strong> Displaying <strong>{activeRun.config?.strategy}</strong> ({activeRun.id?.slice(0, 8)} · {activeRun.config?.symbol ?? "Basket"}) — differs from current selection (<strong>{primaryStrategy}</strong> / {selectedSymbol || activeDs?.name || "dataset"}).
+                        <strong>STALE / PREVIOUS RUN RESULT:</strong> {activeRun.config?.strategy} (Run {activeRun.id?.slice(0, 8)} · {activeRun.config?.symbol ?? "Basket"} · Return {fmtNum((activeRun.metrics?.total_return ?? 0) * 100)}%) — belongs to that earlier run, NOT current selection (<strong>{primaryStrategy}</strong> / {selectedSymbol || activeDs?.name || "dataset"}).
                       </span>
                       <div className="row-gap">
-                        <button type="button" className="btn-xs" onClick={() => clearActiveRun()}>Clear Stale Result</button>
+                        <button type="button" className="btn-xs" onClick={() => { clearActiveRun(); setBlockedRunReason(""); }}>Clear Stale Result</button>
                         <button type="button" className="btn-xs btn-primary" disabled={!datasetId || busy} onClick={() => executeBacktest()}>
                           Run {primaryStrategy}
                         </button>
@@ -1167,10 +1242,18 @@ function TerminalApp() {
                           <h2>
                             {isResultStale ? "PREVIOUS RUN · " : "DISPLAYED RESULT · "}
                             {activeRun.config.symbol ?? `Basket (${activeRun.members?.length || 0} instruments)`} / {activeRun.config.strategy}
+                            {(activeRun.superseded || activeRun.provenance?.superseded) && (
+                              <span className="badge badge-red" style={{ marginLeft: 8 }}>SUPERSEDED</span>
+                            )}
                           </h2>
-                          <small>
-                            Run {activeRun.id.slice(0, 12)} · Dataset {String(activeRun.config.dataset || "").slice(0, 10)} · Mode: {activeRun.config.mode} · Params: {JSON.stringify(activeRun.config.params || {})}
+                          <small className="mono">
+                            Run {activeRun.id.slice(0, 12)} · Dataset {String(activeRun.config.dataset || "").slice(0, 10)} · Rev {activeRun.provenance?.data_revision || activeRun.config?.data_revision || "n/a"} · Membership {activeRun.provenance?.membership_policy || "direct"} · Cash {activeRun.provenance?.cash_unit || "INR crore"} / OI {activeRun.provenance?.derivatives_oi_unit || "contracts"} · Mode: {activeRun.config.mode} · Params: {JSON.stringify(activeRun.config.params || {})}
                           </small>
+                          {(activeRun.superseded_reason || activeRun.provenance?.superseded_reason) && (
+                            <small className="bad-txt" style={{ display: "block" }}>
+                              Superseded Reason: {activeRun.superseded_reason || activeRun.provenance?.superseded_reason}
+                            </small>
+                          )}
                         </div>
                         <div className="row-gap">
                           <a className="btn-link" href={`/api/runs/${activeRun.id}`} download={`quantdesk_run_${activeRun.id.slice(0, 8)}.json`}>

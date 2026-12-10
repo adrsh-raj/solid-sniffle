@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -33,8 +34,7 @@ class P9TerminalUITests(unittest.TestCase):
                 [sys.executable, "-m", "uvicorn", "workstation.api:app", "--host", "127.0.0.1", "--port", str(port)],
                 cwd=str(ROOT_DIR),
                 env=env,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
+                stdout=subprocess.DEVNULL,
                 text=True,
             )
             try:
@@ -60,7 +60,7 @@ class P9TerminalUITests(unittest.TestCase):
 
                 with sync_playwright() as p:
                     browser = p.chromium.launch(
-                        executable_path="/usr/bin/google-chrome",
+                        executable_path=shutil.which("google-chrome") or shutil.which("chromium"),
                         headless=True,
                         args=["--no-sandbox"],
                     )

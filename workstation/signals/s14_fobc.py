@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .base import StrategyPlugin
+from .base import StrategyPlugin, validate_s14_oi_inputs
 
 
 class S14Parameters(BaseModel):
@@ -44,34 +44,61 @@ class S14FuturesOIBuildup(StrategyPlugin):
         position_mode: str = "LONG_ONLY",
     ) -> tuple[pd.DataFrame, dict[str, Any]]:
         opt = optional_data or {}
+        ok_oi, oi_reason, oi_df = validate_s14_oi_inputs(
+            bars, opt, warmup_bars=self.warmup_bars, vol_window=params.vol_window
+        )
+        if not ok_oi or oi_df is None or oi_df.empty:
+            raise ValueError(f"NEEDS DATA: {oi_reason}")
+
         spot_map = opt.get("spot_close") or {}
         piv_c = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        piv_oi = bars.pivot_table(index="timestamp", columns="symbol", values="oi").sort_index()
+        piv_oi_chg = oi_df.pivot_table(index="timestamp", columns="symbol", values="oi_chg", aggfunc="last").reindex_like(piv_c)
+        piv_roll = oi_df.pivot_table(index="timestamp", columns="symbol", values="expiry_roll", aggfunc="last").reindex(index=piv_c.index, columns=piv_c.columns).fillna(False)
         dates = piv_c.index.to_list()
         syms = sorted(piv_c.columns.tolist())
 
         scores: dict[tuple[Any, str], float] = {}
         reasons: dict[tuple[Any, str], list[str]] = {}
-        quad_counts = {"LONG_BUILDUP": 0, "SHORT_BUILDUP": 0, "SHORT_COVERING": 0, "LONG_UNWINDING": 0}
+        quad_counts = {"LONG_BUILDUP": 0, "SHORT_BUILDUP": 0, "SHORT_COVERING": 0, "LONG_UNWINDING": 0, "UNCHANGED_OI": 0}
+        roll_skips = 0
+        unchanged_bars = 0
 
         for s in syms:
             c = piv_c[s].astype(float)
-            oi = piv_oi[s].astype(float)
+            oi_chg = piv_oi_chg[s].astype(float)
+            rolls = piv_roll[s].astype(bool)
             rets = c.pct_change(fill_method=None)
-            oi_chg = oi.pct_change(fill_method=None)
             vol = rets.rolling(params.vol_window, min_periods=max(5, params.vol_window // 2)).std(ddof=1).clip(lower=1e-4)
             spot_s = spot_map.get(s)
 
             for t, dt in enumerate(dates):
+                if bool(rolls.iloc[t]):
+                    roll_skips += 1
+                    scores[(dt, s)] = np.nan
+                    reasons[(dt, s)] = ["expiry_roll_skip"]
+                    continue
                 if t < params.vol_window or pd.isna(rets.iloc[t]) or pd.isna(oi_chg.iloc[t]) or pd.isna(vol.iloc[t]):
                     scores[(dt, s)] = np.nan
                     reasons[(dt, s)] = ["warmup_fobc"]
                     continue
                 dp = float(rets.iloc[t])
                 doi = float(oi_chg.iloc[t])
-                if dp >= 0 and doi >= 0:
+                if not (np.isfinite(dp) and np.isfinite(doi)):
+                    scores[(dt, s)] = np.nan
+                    reasons[(dt, s)] = ["invalid_oi_transition"]
+                    continue
+
+                # Unchanged OI carries NO directional buildup signal!
+                if abs(doi) <= 1e-12:
+                    unchanged_bars += 1
+                    quad_counts["UNCHANGED_OI"] += 1
+                    scores[(dt, s)] = 0.0
+                    reasons[(dt, s)] = ["UNCHANGED_OI", "dOI:0.0%"]
+                    continue
+
+                if dp >= 0 and doi > 0:
                     quad, base_dir = "LONG_BUILDUP", 1.0
-                elif dp < 0 and doi >= 0:
+                elif dp < 0 and doi > 0:
                     quad, base_dir = "SHORT_BUILDUP", -1.0
                 elif dp >= 0 and doi < 0:
                     quad, base_dir = "SHORT_COVERING", 0.5
@@ -96,4 +123,4 @@ class S14FuturesOIBuildup(StrategyPlugin):
         out["raw_score"] = [scores[(dt, sym)] for dt, sym in zip(out["timestamp"], out["symbol"])]
         out["eligible"] = out["raw_score"].notna()
         out["reason_codes"] = [reasons[(dt, sym)] for dt, sym in zip(out["timestamp"], out["symbol"])]
-        return out, {"quadrant_counts": quad_counts}
+        return out, {"quadrant_counts": quad_counts, "expiry_roll_skips": roll_skips, "unchanged_oi_bars": unchanged_bars}

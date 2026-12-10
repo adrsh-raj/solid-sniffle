@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .base import StrategyPlugin, extract_sector_map
+from .base import StrategyPlugin, extract_sector_map, pivot_universe_mask
 
 
 class S01Parameters(BaseModel):
@@ -56,6 +56,7 @@ class S01SectorRelativeStrength(StrategyPlugin):
         b = bars.copy()
         b["sector"] = b["symbol"].map(smap)
         piv_close = b.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
+        u_mask = pivot_universe_mask(b, piv_close.index, piv_close.columns)
         dates = piv_close.index.to_list()
         n = len(dates)
 
@@ -64,8 +65,8 @@ class S01SectorRelativeStrength(StrategyPlugin):
         w_sum = sum(weights) or 1.0
         weights = tuple(w / w_sum for w in weights)
 
-        # Equal-weight benchmark & sector cumulative log prices
-        log_rets = np.log(piv_close / piv_close.shift(1))
+        # Equal-weight benchmark & sector cumulative log prices using ONLY in-universe constituents at each date
+        log_rets = np.log(piv_close / piv_close.shift(1)).where(u_mask)
         mkt_ret = log_rets.mean(axis=1).fillna(0.0)
         mkt_log = mkt_ret.cumsum()
 
@@ -75,11 +76,13 @@ class S01SectorRelativeStrength(StrategyPlugin):
         sec_breadth: dict[str, pd.Series] = {}
         sma_eff = min(params.sma_window, max(5, n // 3))
         sma_mat = piv_close.rolling(sma_eff, min_periods=max(3, sma_eff // 2)).mean()
+        piv_u = piv_close.where(u_mask)
+        sma_u = sma_mat.where(u_mask)
 
         for sec, cols in sec_cols.items():
             sr = log_rets[cols].mean(axis=1).fillna(0.0)
             sec_log[sec] = sr.cumsum()
-            above = (piv_close[cols] > sma_mat[cols]).sum(axis=1) / sma_mat[cols].notna().sum(axis=1).replace(0, np.nan)
+            above = (piv_u[cols] > sma_u[cols]).sum(axis=1) / sma_u[cols].notna().sum(axis=1).replace(0, np.nan)
             sec_breadth[sec] = above
 
         held_sectors: set[str] = set()

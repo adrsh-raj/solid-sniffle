@@ -245,6 +245,10 @@ def execute_single_symbol(
                 val = float(raw_target)
                 desired_dir = 1 if val > 0 else (-1 if val < 0 else 0)
 
+            # Enforce point-in-time index membership mask (never open new orders out-of-universe; exit held names cleanly)
+            if hasattr(bar, "in_universe") and not bool(bar.in_universe):
+                desired_dir = 0
+
             # Enforce short-leg policy
             if desired_dir < 0 and short_leg_policy == "LONG_ONLY":
                 risk_events.append({
@@ -504,6 +508,47 @@ def execute_single_symbol(
             })
             shares = 0
             avg_cost = 0.0
+
+        # 4a-bis. Terminal delisting / merger / bankruptcy cash recovery settlement
+        delist_rec = getattr(bar, "delisting_recovery", None)
+        if delist_rec is not None and pd.notna(delist_rec) and isfinite(float(delist_rec)) and shares != 0:
+            rec_px = max(0.0, float(delist_rec))
+            rec_qty = abs(shares)
+            rec_side = "SELL" if shares > 0 else "BUY"
+            cash_dec = cash_dec + (_d(shares) * _d(rec_px) * mult_dec)
+            if not zero_cost_compat:
+                cash_dec = _q2(cash_dec)
+            fills.append({
+                "id": len(fills) + 1,
+                "signal_bar": sig_idx,
+                "fill_bar": i,
+                "signal_time": stamp,
+                "timestamp": stamp,
+                "instrument_id": iid,
+                "symbol": sym,
+                "side": rec_side,
+                "requested_qty": rec_qty,
+                "quantity": rec_qty,
+                "residual_qty": 0,
+                "residual_policy": partial_fill_policy,
+                "price": rec_px,
+                "execution_price": rec_px,
+                "slippage_cost": 0.0,
+                "total_cost": 0.0,
+                "breakdown": {},
+                "cash_after": float(cash_dec),
+                "delisting_terminal_recovery": True,
+            })
+            actions.append({
+                "bar": i,
+                "timestamp": stamp,
+                "action_type": "delisting_terminal_recovery",
+                "recovery_price": rec_px,
+                "shares_settled": shares,
+            })
+            shares = 0
+            avg_cost = 0.0
+            pending_carry_target = None
 
         # 4b. Overnight short borrow carry fee if held short across close
         borrow_bps = float(cost_engine.schedule.get("borrow_daily_bps", 0.0))

@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .base import StrategyPlugin, clean_optional_float
+from .base import StrategyPlugin, clean_optional_float, pivot_universe_mask
 
 
 class S07Parameters(BaseModel):
@@ -46,7 +46,8 @@ class S07DispersionCorrelationEngine(StrategyPlugin):
     ) -> tuple[pd.DataFrame, dict[str, Any]]:
         del optional_data, position_mode
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        rets = np.log(piv / piv.shift(1))
+        u_mask = pivot_universe_mask(bars, piv.index, piv.columns)
+        rets = np.log(piv / piv.shift(1)).where(u_mask)
         dates = rets.index.to_list()
         n = len(dates)
 

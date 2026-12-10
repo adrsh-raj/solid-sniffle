@@ -32,12 +32,20 @@ def aggregate(members, capital):
     total_cost = sum(float(m["metrics"].get("total_cost", 0.0)) for m in members)
     net_pnl = equity - capital
     gross_pnl = net_pnl + total_cost
+    all_fills = sorted(
+        [f for m in members for f in (m.get("fills") or [])],
+        key=lambda x: (str(x.get("timestamp", "")), str(x.get("symbol", "")), int(x.get("id", 0))),
+    )
+    all_actions = sorted(
+        [a for m in members for a in (m.get("actions") or [])],
+        key=lambda x: str(x.get("timestamp", "")),
+    )
     return {
         "ledger": ledger,
         "capital": capital,
-        "fills": [],
-        "actions": [],
-        "fill_count": sum(len(m["fills"]) for m in members),
+        "fills": all_fills,
+        "actions": all_actions,
+        "fill_count": len(all_fills),
         "metrics": {
             "total_return": equity / capital - 1,
             "gross_pnl": gross_pnl,

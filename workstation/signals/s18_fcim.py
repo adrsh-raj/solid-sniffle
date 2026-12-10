@@ -9,7 +9,7 @@ import pandas as pd
 import statsmodels.api as sm
 from pydantic import BaseModel, Field
 
-from .base import StrategyPlugin
+from .base import StrategyPlugin, pivot_universe_mask, validate_fii_dii_cash_inputs
 
 
 class S18Parameters(BaseModel):
@@ -17,6 +17,7 @@ class S18Parameters(BaseModel):
     norm_window: int = Field(30, ge=10, le=252)
     mom_window: int = Field(10, ge=3, le=60)
     min_train_obs: int = Field(25, ge=10, le=252)
+    max_staleness_days: int = Field(7, ge=1, le=30)
 
 
 class S18FlowConditionedIndex(StrategyPlugin):
@@ -45,70 +46,100 @@ class S18FlowConditionedIndex(StrategyPlugin):
         optional_data: dict[str, Any] | None = None,
         position_mode: str = "LONG_ONLY",
     ) -> tuple[pd.DataFrame, dict[str, Any]]:
-        opt = optional_data or {}
-        raw_fd = opt.get("fii_dii")
-        fd = pd.DataFrame(raw_fd) if not isinstance(raw_fd, pd.DataFrame) else raw_fd.copy()
-        if "fii_net_cr" not in fd.columns:
-            raise ValueError("fii_dii dataset requires fii_net_cr and available_at")
-        ts_fd = pd.to_datetime(fd.get("date", fd.get("timestamp")), errors="raise")
-        fd["flow_date"] = ts_fd.dt.tz_localize("Asia/Kolkata") if ts_fd.dt.tz is None else ts_fd.dt.tz_convert("Asia/Kolkata")
-        if "available_at" in fd.columns:
-            av = pd.to_datetime(fd["available_at"], errors="raise")
-            fd["available_at"] = av.dt.tz_localize("Asia/Kolkata") if av.dt.tz is None else av.dt.tz_convert("Asia/Kolkata")
-        else:
-            # FII/DII flows publish post-close ~18:00 IST by default unless earlier timestamp supplied
-            fd["available_at"] = fd["flow_date"].apply(lambda x: x.replace(hour=18, minute=0, second=0))
-        dii = fd["dii_net_cr"].astype(float) if "dii_net_cr" in fd.columns else 0.0
-        fd["net_flow"] = fd["fii_net_cr"].astype(float) + 0.5 * dii
-        fd = fd.sort_values("available_at").reset_index(drop=True)
+        ok_fii, fii_reason, fd = validate_fii_dii_cash_inputs(
+            bars,
+            optional_data,
+            min_obs=params.min_train_obs,
+            max_staleness_days=params.max_staleness_days,
+        )
+        if not ok_fii or fd is None or fd.empty:
+            raise ValueError(f"NEEDS DATA: {fii_reason}")
+
+        dii_col = fd["dii_net_cr"].astype(float).fillna(0.0) if "dii_net_cr" in fd.columns else 0.0
+        fd["net_flow"] = fd["fii_net_cr"].astype(float) + 0.5 * dii_col
+        fd = fd.sort_values(["available_at", "flow_date"]).reset_index(drop=True)
 
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        mkt_c = piv.mean(axis=1)
+        u_mask = pivot_universe_mask(bars, piv.index, piv.columns)
+        mkt_c = piv.where(u_mask).mean(axis=1)
         mkt_r = mkt_c.pct_change(fill_method=None)
         mkt_mom = mkt_c.pct_change(params.mom_window, fill_method=None)
         dates = piv.index.to_list()
 
-        # Match ONLY flows strictly published at or before each decision close (15:30 IST)!
-        cuts = pd.DataFrame({
-            "bar_dt": dates,
-            "decision_ts": [pd.Timestamp(d).tz_convert("Asia/Kolkata").replace(hour=15, minute=30, second=0) for d in dates],
-        })
-        aligned = pd.merge_asof(
-            cuts.sort_values("decision_ts"),
-            fd[["available_at", "net_flow"]].sort_values("available_at"),
-            left_on="decision_ts",
-            right_on="available_at",
-            direction="backward",
-        ).set_index("bar_dt")
+        # Align each flow release ONCE as-of decision close (15:30 IST) without repeating stale releases
+        max_stale = pd.Timedelta(days=params.max_staleness_days)
+        decision_cuts = [
+            pd.Timestamp(d).tz_convert("Asia/Kolkata").replace(hour=15, minute=30, second=0)
+            for d in dates
+        ]
+        # Build per-bar newly arrived flow impulses and track latest fresh release
+        arrived_flows: list[float] = []
+        flow_sum_vals: list[float] = []
+        distinct_release_history: list[float] = []
+        seen_release_keys: set[tuple[pd.Timestamp, pd.Timestamp]] = set()
+        latest_by_flow_date: dict[pd.Timestamp, tuple[pd.Timestamp, float]] = {}
+        fd_idx = 0
+        n_fd = len(fd)
+        fd_records = fd[["flow_date", "available_at", "net_flow"]].to_dict("records")
 
-        # Causal rolling flow persistence and robust scaling
-        flow_raw = aligned["net_flow"].astype(float)
-        # Note: consecutive identical matched flow means no new release today — count distinct releases or rolling flow
-        flow_sum = flow_raw.rolling(params.flow_window, min_periods=1).mean()
-        flow_scale = flow_sum.rolling(params.norm_window, min_periods=5).std(ddof=1).shift(1).clip(lower=1e-4)
-        flow_z = (flow_sum - flow_sum.rolling(params.norm_window, min_periods=5).mean().shift(1)) / flow_scale
+        for dec_ts in decision_cuts:
+            newly_arrived: list[float] = []
+            while fd_idx < n_fd and fd_records[fd_idx]["available_at"] <= dec_ts:
+                rec = fd_records[fd_idx]
+                f_dt = rec["flow_date"].normalize()
+                av_ts = rec["available_at"]
+                val = float(rec["net_flow"])
+                rkey = (f_dt, av_ts)
+                if rkey not in seen_release_keys:
+                    seen_release_keys.add(rkey)
+                    latest_by_flow_date[f_dt] = (av_ts, val)
+                    if (dec_ts - av_ts) <= max_stale:
+                        newly_arrived.append(val)
+                fd_idx += 1
 
+            # Check if most recent known flow release is within max_staleness_days
+            if latest_by_flow_date:
+                last_av = max(v[0] for v in latest_by_flow_date.values())
+                is_fresh = (dec_ts - last_av) <= max_stale
+            else:
+                is_fresh = False
+
+            arrived_flows.append(float(np.mean(newly_arrived)) if newly_arrived else np.nan)
+            if is_fresh and latest_by_flow_date:
+                ordered_vals = [v[1] for _, v in sorted(latest_by_flow_date.items())]
+                win_vals = ordered_vals[-params.flow_window :]
+                flow_sum_vals.append(float(np.mean(win_vals)))
+            else:
+                flow_sum_vals.append(np.nan)
+
+        flow_sum = pd.Series(flow_sum_vals, index=dates, dtype=float)
         y_next = mkt_r.shift(-1)
         scores_by_dt: dict[Any, tuple[float, list[str]]] = {}
         preds_logged = 0
 
         for t, dt in enumerate(dates):
-            fz = float(flow_z.iloc[t]) if pd.notna(flow_z.iloc[t]) else np.nan
+            cur_fs = float(flow_sum.iloc[t]) if pd.notna(flow_sum.iloc[t]) else np.nan
             mz = float(mkt_mom.iloc[t]) if pd.notna(mkt_mom.iloc[t]) else np.nan
-            if not (math.isfinite(fz) and math.isfinite(mz)) or t < params.min_train_obs + 2:
-                scores_by_dt[dt] = (np.nan, ["warmup_fcim"])
+            if not (math.isfinite(cur_fs) and math.isfinite(mz)) or t < params.min_train_obs + 2:
+                scores_by_dt[dt] = (np.nan, ["warmup_or_stale_fcim"])
                 continue
 
-            # Fit conditional model strictly on matured pairs idx <= t - 2 (next-day return y_next[idx] is realized by close t!)
+            # Fit standardization & conditional model strictly on matured training prefix [0 .. t - 2]
             tr_idx = slice(0, t - 1)
-            f_tr = flow_z.iloc[tr_idx].to_numpy(dtype=float)
+            fs_tr = flow_sum.iloc[tr_idx].to_numpy(dtype=float)
             m_tr = mkt_mom.iloc[tr_idx].to_numpy(dtype=float)
             y_tr = y_next.iloc[tr_idx].to_numpy(dtype=float)
-            ok = np.isfinite(f_tr) & np.isfinite(m_tr) & np.isfinite(y_tr)
+            ok = np.isfinite(fs_tr) & np.isfinite(m_tr) & np.isfinite(y_tr)
             if ok.sum() < params.min_train_obs:
-                scores_by_dt[dt] = (0.0, ["insufficient_matured_flows"])
+                scores_by_dt[dt] = (np.nan, ["insufficient_matured_flows"])
                 continue
-            X_tr = np.column_stack([np.ones(ok.sum()), f_tr[ok], m_tr[ok], f_tr[ok] * m_tr[ok]])
+            fs_win = fs_tr[ok][-params.norm_window :]
+            mu_f = float(np.mean(fs_win))
+            sd_f = max(float(np.std(fs_win, ddof=1)) if len(fs_win) >= 2 else 1.0, 1e-4)
+            f_tr_z = (fs_tr[ok] - mu_f) / sd_f
+            fz = (cur_fs - mu_f) / sd_f
+
+            X_tr = np.column_stack([np.ones(ok.sum()), f_tr_z, m_tr[ok], f_tr_z * m_tr[ok]])
             beta, *_ = np.linalg.lstsq(X_tr, y_tr[ok], rcond=None)
             pred = float(np.dot([1.0, fz, mz, fz * mz], beta) * 100.0)
             if position_mode == "LONG_ONLY":
@@ -120,4 +151,8 @@ class S18FlowConditionedIndex(StrategyPlugin):
         out["raw_score"] = [scores_by_dt[dt][0] for dt in out["timestamp"]]
         out["eligible"] = out["raw_score"].notna()
         out["reason_codes"] = [scores_by_dt[dt][1] for dt in out["timestamp"]]
-        return out, {"predictions_generated": preds_logged, "uses_sm": bool(sm)}
+        return out, {
+            "predictions_generated": preds_logged,
+            "distinct_cash_releases_consumed": len(seen_release_keys),
+            "uses_sm": bool(sm),
+        }

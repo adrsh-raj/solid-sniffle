@@ -27,6 +27,11 @@ import pandas as pd
 from src.quantdesk.data.credentials import access_token
 
 from .calendar import BUILTIN_CALENDARS
+from .flows import (
+    parse_nse_fao_participant_oi,
+    rebuild_auxiliary_capabilities,
+    upsert_participant_positions,
+)
 from .market_store import (
     _SECTOR_INDEX_CONFIG,
     market_root,
@@ -841,30 +846,72 @@ def sync_verified_nse_calendars_2016_2026(*, root: Path | None = None) -> dict[s
     return {"years_verified": len(registered) + 1, "discovered_open": len(discovered_extra_open), "calendars": registered}
 
 
+_MACRO_RELEASE_SCHEDULES: dict[str, dict[str, Any]] = {
+    "USDINR_FRED": {"tz": "America/New_York", "close_hour": 16, "close_minute": 30, "lag_days": 1, "unit": "INR per USD", "frequency": "daily", "currency": "INR", "calendar": "US_FED_H10"},
+    "USDINR_YAHOO": {"tz": "Europe/London", "close_hour": 23, "close_minute": 59, "lag_days": 0, "unit": "INR per USD", "frequency": "daily", "currency": "INR", "calendar": "FX_LONDON"},
+    "BRENT": {"tz": "America/New_York", "close_hour": 17, "close_minute": 0, "lag_days": 0, "unit": "USD per bbl", "frequency": "daily", "currency": "USD", "calendar": "ICE_BRENT"},
+    "BRENT_FRED": {"tz": "America/New_York", "close_hour": 17, "close_minute": 0, "lag_days": 1, "unit": "USD per bbl", "frequency": "daily", "currency": "USD", "calendar": "US_EIA_FRED"},
+    "US10Y": {"tz": "America/New_York", "close_hour": 16, "close_minute": 15, "lag_days": 0, "unit": "percent", "frequency": "daily", "currency": "USD", "calendar": "US_TREASURY"},
+    "US10Y_FRED": {"tz": "America/New_York", "close_hour": 16, "close_minute": 15, "lag_days": 1, "unit": "percent", "frequency": "daily", "currency": "USD", "calendar": "US_FED_H15"},
+    "DXY": {"tz": "America/New_York", "close_hour": 17, "close_minute": 0, "lag_days": 0, "unit": "index", "frequency": "daily", "currency": "USD", "calendar": "ICE_DXY"},
+    "DXY_BROAD": {"tz": "America/New_York", "close_hour": 16, "close_minute": 30, "lag_days": 1, "unit": "index", "frequency": "daily", "currency": "USD", "calendar": "US_FED_H10"},
+    "GOLD": {"tz": "America/New_York", "close_hour": 17, "close_minute": 0, "lag_days": 0, "unit": "USD per toz", "frequency": "daily", "currency": "USD", "calendar": "COMEX_GOLD"},
+    "SILVER": {"tz": "America/New_York", "close_hour": 17, "close_minute": 0, "lag_days": 0, "unit": "USD per toz", "frequency": "daily", "currency": "USD", "calendar": "COMEX_SILVER"},
+}
+
+
+def compute_macro_availability_ist(
+    obs_date_str: str,
+    *,
+    source_tz: str,
+    close_hour: int,
+    close_minute: int,
+    lag_days: int = 0,
+    fetched_at_dt: datetime | None = None,
+) -> tuple[str | None, bool]:
+    """Compute IST availability timestamp from an observation's native exchange timezone and release schedule.
+
+    Returns `(available_at_ist_iso, is_settled)`. If `fetched_at_dt` precedes the scheduled close,
+    the observation is an incomplete intraday snapshot (`is_settled=False`) and returns `(None, False)`.
+    """
+    d_obj = date.fromisoformat(obs_date_str[:10]) + timedelta(days=lag_days)
+    native_dt = datetime(d_obj.year, d_obj.month, d_obj.day, close_hour, close_minute, 0, tzinfo=ZoneInfo(source_tz))
+    avail_ist = native_dt.astimezone(IST)
+    if fetched_at_dt is not None:
+        fetched_ist = fetched_at_dt.astimezone(IST) if fetched_at_dt.tzinfo else fetched_at_dt.replace(tzinfo=UTC).astimezone(IST)
+        if fetched_ist < avail_ist:
+            return None, False
+    return avail_ist.isoformat(), True
+
+
 def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, Any]:
     """Acquire genuine 2016-2026 macro & commodity benchmark series from FRED + Yahoo Finance."""
     mroot = market_root(root)
     raw_macro = mroot / "raw" / "macro"
-    now_iso = datetime.now(UTC).isoformat()
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.isoformat()
 
     fred_map = {
-        "USDINR": ("DEXINUS", "FRED Federal Reserve Board H.10"),
-        "BRENT": ("DCOILBRENTEU", "FRED U.S. EIA Brent Crude"),
-        "US10Y": ("DGS10", "FRED U.S. 10Y Treasury Yield"),
-        "DXY_BROAD": ("DTWEXBGS", "FRED Trade-Weighted Broad Dollar Index"),
+        "USDINR": ("DEXINUS", "FRED Federal Reserve Board H.10", "USDINR_FRED"),
+        "BRENT": ("DCOILBRENTEU", "FRED U.S. EIA Brent Crude", "BRENT_FRED"),
+        "US10Y": ("DGS10", "FRED U.S. 10Y Treasury Yield", "US10Y_FRED"),
+        "DXY_BROAD": ("DTWEXBGS", "FRED Trade-Weighted Broad Dollar Index", "DXY_BROAD"),
     }
     macro_rows: list[tuple[str, str, float, str, str]] = []
+    macro_obs_rows: list[tuple[Any, ...]] = []
     market_bars_rows: list[list[Any]] = []
     stats: dict[str, int] = {}
 
     with httpx.Client(timeout=10.0, follow_redirects=True) as client:
-        for sym, (fred_id, src) in fred_map.items():
+        for sym, (fred_id, src, sched_key) in fred_map.items():
             url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fred_id}&cosd=2016-01-01"
+            sched = _MACRO_RELEASE_SCHEDULES[sched_key]
             try:
                 r = client.get(url, headers={"User-Agent": "QuantDesk/2.0"})
                 if r.status_code != 200:
                     continue
                 (raw_macro / f"fred_{fred_id}.csv").write_bytes(r.content)
+                raw_sha = digest_bytes(r.content)
                 cnt = 0
                 for row in csv.reader(io.StringIO(r.text)):
                     if not row or len(row) < 2 or row[0].lower().startswith(("date", "observation")):
@@ -874,10 +921,26 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
                     if not val_str or val_str == ".":
                         continue
                     v = float(val_str)
-                    if v <= 0:
+                    if v <= 0 and sym != "US10Y":
                         continue
-                    avail = d_str + "T18:00:00+05:30"
+                    avail, settled = compute_macro_availability_ist(
+                        d_str,
+                        source_tz=sched["tz"],
+                        close_hour=sched["close_hour"],
+                        close_minute=sched["close_minute"],
+                        lag_days=sched["lag_days"],
+                        fetched_at_dt=now_dt,
+                    )
+                    if not settled or not avail:
+                        continue
                     macro_rows.append((sym, d_str, v, avail, src))
+                    macro_obs_rows.append((
+                        sym, d_str, d_str, d_str, d_str, v, sched["unit"], sched["frequency"],
+                        sched["currency"], "final", src, f"fred_{fred_id}", url, sched["calendar"],
+                        avail, now_iso, now_iso, avail, raw_sha[:16], raw_sha,
+                        f"schedule:{sched['tz']} {sched['close_hour']:02d}:{sched['close_minute']:02d}+{sched['lag_days']}d",
+                        "VALID", None,
+                    ))
                     market_bars_rows.append([f"MACRO|{sym}", sym, d_str + "T00:00:00+05:30", v, v, v, v, 0.0, 0.0, avail])
                     cnt += 1
                 stats[sym] = cnt
@@ -887,24 +950,29 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
         # Yahoo official exchange futures/index series (and fallback if FRED times out)
         yh = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}
         yahoo_targets = [
-            ("GOLD", "GC=F", "Yahoo Finance COMEX Gold Continuous"),
-            ("SILVER", "SI=F", "Yahoo Finance COMEX Silver Continuous"),
-            ("DXY", "DX-Y.NYB", "Yahoo Finance ICE US Dollar Index"),
+            ("GOLD", "GC=F", "Yahoo Finance COMEX Gold Continuous", "GOLD"),
+            ("SILVER", "SI=F", "Yahoo Finance COMEX Silver Continuous", "SILVER"),
+            ("DXY", "DX-Y.NYB", "Yahoo Finance ICE US Dollar Index", "DXY"),
         ]
         if not stats.get("USDINR"):
-            yahoo_targets.append(("USDINR", "INR=X", "Yahoo Finance USD/INR Spot Rate"))
+            yahoo_targets.append(("USDINR", "INR=X", "Yahoo Finance USD/INR Spot Rate", "USDINR_YAHOO"))
         if not stats.get("BRENT"):
-            yahoo_targets.append(("BRENT", "BZ=F", "Yahoo Finance ICE Brent Crude Continuous"))
+            yahoo_targets.append(("BRENT", "BZ=F", "Yahoo Finance ICE Brent Crude Continuous", "BRENT"))
         if not stats.get("US10Y"):
-            yahoo_targets.append(("US10Y", "^TNX", "Yahoo Finance US 10Y Treasury Yield"))
-        for sym, y_sym, src in yahoo_targets:
+            yahoo_targets.append(("US10Y", "^TNX", "Yahoo Finance US 10Y Treasury Yield", "US10Y"))
+        for sym, y_sym, src, sched_key in yahoo_targets:
             url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(y_sym, safe='')}?range=10y&interval=1d"
+            sched = _MACRO_RELEASE_SCHEDULES[sched_key]
+            exch_tz = ZoneInfo(sched["tz"])
             try:
                 r = client.get(url, headers=yh)
                 if r.status_code != 200:
                     continue
                 (raw_macro / f"yahoo_{sym.lower()}.json").write_bytes(r.content)
+                raw_sha = digest_bytes(r.content)
                 res = r.json()["chart"]["result"][0]
+                meta_mkt_ts = (res.get("meta") or {}).get("regularMarketTime")
+                fetched_ref = datetime.fromtimestamp(int(meta_mkt_ts), tz=UTC) if meta_mkt_ts else now_dt
                 stamps = res.get("timestamp") or []
                 q = res["indicators"]["quote"][0]
                 opens, highs, lows, closes, vols = q["open"], q["high"], q["low"], q["close"], q["volume"]
@@ -912,9 +980,25 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
                 for t_ep, o, h, l, c, v in zip(stamps, opens, highs, lows, closes, vols):
                     if c is None or l is None or h is None or o is None or min(o, h, l, c) <= 0:
                         continue
-                    d_str = datetime.fromtimestamp(int(t_ep), tz=UTC).date().isoformat()
-                    avail = d_str + "T18:00:00+05:30"
+                    d_str = datetime.fromtimestamp(int(t_ep), tz=UTC).astimezone(exch_tz).date().isoformat()
+                    avail, settled = compute_macro_availability_ist(
+                        d_str,
+                        source_tz=sched["tz"],
+                        close_hour=sched["close_hour"],
+                        close_minute=sched["close_minute"],
+                        lag_days=sched["lag_days"],
+                        fetched_at_dt=fetched_ref,
+                    )
+                    if not settled or not avail:
+                        continue
                     macro_rows.append((sym, d_str, float(c), avail, src))
+                    macro_obs_rows.append((
+                        sym, d_str, d_str, d_str, d_str, float(c), sched["unit"], sched["frequency"],
+                        sched["currency"], "final", src, f"yahoo_{sym.lower()}", url, sched["calendar"],
+                        avail, now_iso, now_iso, avail, raw_sha[:16], raw_sha,
+                        f"exchange_close:{sched['tz']} {sched['close_hour']:02d}:{sched['close_minute']:02d}",
+                        "VALID", None,
+                    ))
                     market_bars_rows.append([
                         f"MACRO|{sym}", sym, d_str + "T00:00:00+05:30",
                         float(o), float(max(h, o, c)), float(min(l, o, c)), float(c),
@@ -931,6 +1015,11 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
             try:
                 for row in macro_rows:
                     db.execute("INSERT OR REPLACE INTO macro_series VALUES (?, ?, ?, ?, ?)", list(row))
+                for mrow in macro_obs_rows:
+                    db.execute(
+                        "INSERT OR IGNORE INTO macro_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        list(mrow),
+                    )
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
@@ -958,6 +1047,139 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
                 [json.dumps(cap_info), now_iso, dates_all[0], dates_all[-1], now_iso],
             )
     return {"series_counts": stats}
+
+
+def repair_legacy_macro_timestamps(
+    *,
+    dry_run: bool = False,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Repair legacy macro_series rows that assigned 18:00 IST to US/European series and migrate into macro_observations."""
+    from .flows import _audit_and_mark_superseded_runs
+
+    mroot = market_root(root)
+    raw_macro = mroot / "raw" / "macro"
+    now_iso = datetime.now(UTC).isoformat()
+
+    sym_to_sched = {
+        "GOLD": ("GOLD", "yahoo_gold.json"),
+        "SILVER": ("SILVER", "yahoo_silver.json"),
+        "DXY": ("DXY", "yahoo_dxy.json"),
+        "BRENT": ("BRENT", "yahoo_brent.json"),
+        "US10Y": ("US10Y", "yahoo_us10y.json"),
+        "USDINR": ("USDINR_YAHOO", "yahoo_usdinr.json"),
+    }
+
+    with connect(root) as db:
+        rows = db.execute("SELECT series_id, date, value, available_at, source FROM macro_series ORDER BY series_id, date").fetchall()
+        before_count = len(rows)
+        before_obs_count = int(db.execute("SELECT count(*) FROM macro_observations").fetchone()[0])
+
+        # Load raw Yahoo regularMarketTime & raw SHA256 if cached
+        raw_meta: dict[str, tuple[datetime | None, str | None]] = {}
+        for sym, (_, fname) in sym_to_sched.items():
+            fpath = raw_macro / fname
+            if fpath.is_file():
+                b = fpath.read_bytes()
+                sha = digest_bytes(b)
+                try:
+                    rmt = (json.loads(b)["chart"]["result"][0].get("meta") or {}).get("regularMarketTime")
+                    dt_rmt = datetime.fromtimestamp(int(rmt), tz=UTC) if rmt else None
+                except (KeyError, ValueError, TypeError):
+                    dt_rmt = None
+                raw_meta[sym] = (dt_rmt, sha)
+            else:
+                raw_meta[sym] = (None, None)
+
+        updates: list[tuple[str, str, str]] = []
+        incomplete_deletes: list[tuple[str, str, str]] = []
+        obs_inserts: list[tuple[Any, ...]] = []
+
+        for sid, d_str, val, old_avail, src in rows:
+            sched_key, _ = sym_to_sched.get(sid, (None, None))
+            if not sched_key:
+                continue
+            sched = _MACRO_RELEASE_SCHEDULES[sched_key]
+            dt_rmt, raw_sha = raw_meta.get(sid, (None, None))
+            new_avail, settled = compute_macro_availability_ist(
+                d_str,
+                source_tz=sched["tz"],
+                close_hour=sched["close_hour"],
+                close_minute=sched["close_minute"],
+                lag_days=sched["lag_days"],
+                fetched_at_dt=dt_rmt,
+            )
+            if not settled or not new_avail:
+                incomplete_deletes.append((sid, d_str, str(old_avail)))
+                continue
+            if str(old_avail) != new_avail:
+                updates.append((new_avail, sid, d_str))
+            obs_inserts.append((
+                sid, d_str, d_str, d_str, d_str, float(val), sched["unit"], sched["frequency"],
+                sched["currency"], "final", str(src), f"repaired_{sid.lower()}", "", sched["calendar"],
+                new_avail, str(old_avail), now_iso, new_avail, "p0_2_tz_repaired", raw_sha or "legacy",
+                f"repaired_schedule:{sched['tz']} {sched['close_hour']:02d}:{sched['close_minute']:02d}",
+                "VALID", None,
+            ))
+
+        if dry_run:
+            return {
+                "dry_run": True,
+                "before_macro_series_count": before_count,
+                "before_macro_observations_count": before_obs_count,
+                "timestamps_to_repair": len(updates),
+                "incomplete_intraday_rows_to_remove": incomplete_deletes,
+                "observations_to_populate": len(obs_inserts),
+            }
+
+        db.execute("BEGIN TRANSACTION")
+        try:
+            for new_av, sid, d_str in updates:
+                db.execute("UPDATE macro_series SET available_at = ? WHERE series_id = ? AND date = ?", [new_av, sid, d_str])
+            for sid, d_str, old_av in incomplete_deletes:
+                db.execute("DELETE FROM macro_series WHERE series_id = ? AND date = ?", [sid, d_str])
+                qid = digest_bytes(f"macro_incomplete|{sid}|{d_str}".encode())[:24]
+                db.execute(
+                    "INSERT OR REPLACE INTO data_quarantine VALUES (?, 'macro', ?, ?, ?, '1d', 'incomplete_intraday_macro_bar', ?, 'quarantined_and_excluded', 'Removed intraday foreign bar captured before exchange close', 'yahoo_macro', ?)",
+                    [qid, f"MACRO|{sid}", sid, d_str, json.dumps({"old_available_at": old_av}), now_iso],
+                )
+            for mrow in obs_inserts:
+                db.execute(
+                    "INSERT OR IGNORE INTO macro_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    list(mrow),
+                )
+            sup_audit = _audit_and_mark_superseded_runs(
+                db,
+                reason="P0.2 repair: foreign macro series previously assigned premature 18:00 IST availability",
+                affected_strategies=("S17",),
+                now_iso=now_iso,
+            )
+            after_count = int(db.execute("SELECT count(*) FROM macro_series").fetchone()[0])
+            after_obs_count = int(db.execute("SELECT count(*) FROM macro_observations").fetchone()[0])
+            if updates or incomplete_deletes or sup_audit["runs_marked_superseded"] > 0:
+                db.execute(
+                    "INSERT OR IGNORE INTO data_revisions VALUES ('p0_2_macro_tz_repair', 'macro', 'p0_2_tz_repair', ?, ?)",
+                    [json.dumps({"repaired": len(updates), "removed_incomplete": len(incomplete_deletes)}), now_iso],
+                )
+            rep = {
+                "dry_run": False,
+                "before_macro_series_count": before_count,
+                "after_macro_series_count": after_count,
+                "before_macro_observations_count": before_obs_count,
+                "after_macro_observations_count": after_obs_count,
+                "timestamps_repaired": len(updates),
+                "incomplete_intraday_rows_removed": len(incomplete_deletes),
+                "superseded_audit": sup_audit,
+            }
+            db.execute(
+                "INSERT INTO audit_log (event_type, payload_json, created_at) VALUES ('p0_2_macro_tz_repair', ?, ?)",
+                [json.dumps(rep), now_iso],
+            )
+            db.execute("COMMIT")
+            return rep
+        except Exception:
+            db.execute("ROLLBACK")
+            raise
 
 
 def sync_nse_aux_archives_and_reconcile(
@@ -990,7 +1212,8 @@ def sync_nse_aux_archives_and_reconcile(
 
     deliv_rows: list[tuple[Any, ...]] = []
     fno_rows: list[tuple[Any, ...]] = []
-    fii_rows: list[tuple[Any, ...]] = []
+    part_oi_records: list[dict[str, Any]] = []
+    part_oi_rejected: list[dict[str, Any]] = []
     cm_closes: dict[tuple[str, str], float] = {}  # (date, symbol) -> close
 
     with httpx.Client(timeout=20.0, follow_redirects=True) as client:
@@ -1028,7 +1251,7 @@ def sync_nse_aux_archives_and_reconcile(
             except httpx.TransportError:
                 pass
 
-            # 2. NSE Participant OI (FII / DII / Pro / Client equity futures & index futures OI)
+            # 2. NSE Participant OI (typed derivatives contracts — NEVER written into cash fii_dii_flows!)
             try:
                 poi_p = raw_nse / f"fao_participant_oi_{ddmmyyyy}.csv"
                 poi_bytes = poi_p.read_bytes() if poi_p.is_file() and poi_p.stat().st_size > 100 else None
@@ -1038,26 +1261,18 @@ def sync_nse_aux_archives_and_reconcile(
                         poi_p.write_bytes(r_p.content)
                         poi_bytes = r_p.content
                 if poi_bytes:
-                    lines = poi_bytes.decode("utf-8-sig", errors="replace").splitlines()
-                    if len(lines) >= 4:
-                        hdr_line = lines[1] if "Client Type" in lines[1] else lines[0]
-                        reader = csv.DictReader(io.StringIO("\n".join([hdr_line] + lines[2:])))
-                        fii_idx_l = fii_idx_s = fii_stk_l = fii_stk_s = dii_net = 0.0
-                        for pr in reader:
-                            clean_pr = {k.strip(): (v or "").strip() for k, v in pr.items() if k}
-                            ctype = clean_pr.get("Client Type", "").upper()
-                            if ctype == "FII":
-                                fii_idx_l = float(clean_pr.get("Future Index Long") or 0)
-                                fii_idx_s = float(clean_pr.get("Future Index Short") or 0)
-                                fii_stk_l = float(clean_pr.get("Future Stock Long") or 0)
-                                fii_stk_s = float(clean_pr.get("Future Stock Short") or 0)
-                            elif ctype == "DII":
-                                dl = float(clean_pr.get("Future Index Long") or 0) + float(clean_pr.get("Future Stock Long") or 0)
-                                ds = float(clean_pr.get("Future Index Short") or 0) + float(clean_pr.get("Future Stock Short") or 0)
-                                dii_net = dl - ds
-                        fii_net = (fii_idx_l - fii_idx_s) + (fii_stk_l - fii_stk_s)
-                        fii_rows.append((d_str, fii_net, dii_net, fii_idx_l, fii_idx_s, fii_stk_l, fii_stk_s, avail, "nse_fao_participant_oi"))
-            except (httpx.TransportError, ValueError):
+                    try:
+                        parsed_poi = parse_nse_fao_participant_oi(
+                            poi_bytes,
+                            d_str,
+                            available_at=avail,
+                            fetched_at=now_iso,
+                            source="nse_fao_participant_oi",
+                        )
+                        part_oi_records.extend(parsed_poi)
+                    except ValueError as exc:
+                        part_oi_rejected.append({"date": d_str, "reason": str(exc)})
+            except httpx.TransportError:
                 pass
 
             # 3. NSE UDiFF F&O BhavCopy (latest 15 dates, Index & Stock Futures near contracts for OI/Basis/Rollover)
@@ -1107,48 +1322,21 @@ def sync_nse_aux_archives_and_reconcile(
         try:
             for r in deliv_rows:
                 db.execute("INSERT OR REPLACE INTO delivery_daily VALUES (?, ?, ?, ?, ?, ?, ?, ?)", list(r))
-            for r in fii_rows:
-                db.execute("INSERT OR REPLACE INTO fii_dii_flows VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", list(r))
+            if part_oi_records:
+                upsert_participant_positions(part_oi_records, db=db)
+            for rej in part_oi_rejected:
+                qid = digest_bytes(f"fao_participant_oi|{rej['date']}|{rej['reason']}".encode())[:24]
+                db.execute(
+                    "INSERT OR REPLACE INTO data_quarantine VALUES (?, 'fno_participant_oi', 'NSE_PARTICIPANT_OI', 'FII_DII', ?, '1d', 'invalid_participant_oi_report', ?, 'rejected_not_zero_filled', 'Rejected malformed or missing-participant fao_participant_oi CSV', 'nse_fao_participant_oi', ?)",
+                    [qid, rej["date"], json.dumps(rej), now_iso],
+                )
             for r in fno_rows:
                 db.execute("INSERT OR REPLACE INTO fno_bhav_oi VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", list(r))
+            cap_summary = rebuild_auxiliary_capabilities(db=db, root=root)
             db.execute("COMMIT")
         except Exception:
             db.execute("ROLLBACK")
             raise
-
-        cur_row = db.execute("SELECT payload_json FROM reference_configs WHERE key='optional_datasets'").fetchone()
-        cur = json.loads(cur_row[0]) if cur_row and cur_row[0] else {}
-        if fii_rows:
-            f_dates = sorted(r[0] for r in fii_rows)
-            info_f = {
-                "available": True,
-                "source": "NSE fao_participant_oi (EOD participant FII/DII net contracts)",
-                "start": f_dates[0],
-                "end": f_dates[-1],
-                "rows": len(fii_rows),
-                "ingested_at": now_iso,
-            }
-            cur["fii_dii"] = info_f
-            db.execute(
-                "INSERT OR REPLACE INTO dataset_capabilities VALUES ('fii_dii', 'AVAILABLE', ?, ?, ?, ?, 'VERIFIED', ?)",
-                [json.dumps(info_f), now_iso, f_dates[0], f_dates[-1], now_iso],
-            )
-        if fno_rows:
-            o_dates = sorted(r[0] for r in fno_rows)
-            info_o = {
-                "available": True,
-                "source": "NSE UDiFF F&O BhavCopy (futures OI, chg_in_oi, settlement, underlying spot)",
-                "start": o_dates[0],
-                "end": o_dates[-1],
-                "rows": len(fno_rows),
-                "ingested_at": now_iso,
-            }
-            cur["fno_chain"] = info_o
-            db.execute(
-                "INSERT OR REPLACE INTO dataset_capabilities VALUES ('fno_chain', 'AVAILABLE', ?, ?, ?, ?, 'VERIFIED', ?)",
-                [json.dumps(info_o), now_iso, o_dates[0], o_dates[-1], now_iso],
-            )
-        db.execute("INSERT OR REPLACE INTO reference_configs VALUES ('optional_datasets', ?, ?)", [json.dumps(cur), now_iso])
 
     # Cross-source sample reconciliation between Upstox daily close and official NSE CM BhavCopy close
     recon_cnt = 0
@@ -1180,7 +1368,10 @@ def sync_nse_aux_archives_and_reconcile(
 
     return {
         "delivery_rows": len(deliv_rows),
-        "fii_dii_days": len(fii_rows),
+        "fii_dii_days": cap_summary.get("fii_dii_daily_sessions", 0),
+        "participant_oi_sessions": len({r["session_date"] for r in part_oi_records}),
+        "participant_oi_rows": len(part_oi_records),
+        "participant_oi_rejected": len(part_oi_rejected),
         "fno_bhav_rows": len(fno_rows),
         "reconciled_pairs": recon_cnt,
         "reconciliation_mismatches": recon_mismatches,

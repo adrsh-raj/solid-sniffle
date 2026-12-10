@@ -52,7 +52,7 @@ from .data_layer.reference import (
     save_linkage_graph,
     save_taxonomy,
 )
-from .data_layer.store import connect, current_code_version
+from .data_layer.store import connect, current_code_version, get_data_revision_token
 from .data_layer.synthetic import SyntheticMode, generate_synthetic_dataset
 from .engine.basket import aggregate
 from .engine.capacity import analyze_capacity
@@ -270,7 +270,7 @@ def list_all_strategies(
     sector_map: dict[str, str] = {}
     if dataset_id:
         meta, bars_sample, sector_map = _load_dataset_bars_and_sectors(
-            dataset_id, columns=["timestamp", "symbol", "oi", "sector"]
+            dataset_id, columns=["timestamp", "symbol", "instrument_id", "oi", "sector", "in_universe"]
         )
     opt = load_auxiliary_optional_data(
         bars_sample if bars_sample is not None else pd.DataFrame(),
@@ -701,11 +701,13 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
     if req.strategy in ("MA crossover", "Channel breakout", "Channel reversal"):
         normalized_params = Parameters(**(req.params or {})).model_dump()
         dumped["params"] = normalized_params
+    data_rev = get_data_revision_token(data.ROOT)
     config = {
         **dumped,
         "engine": VERSION,
         "costs": schedules[req.cost_model]["version"],
         "execution": "next_open",
+        "data_revision": data_rev,
     }
     key = data.digest(json.dumps(config, sort_keys=True).encode())
     attempt_id = uuid.uuid4().hex
@@ -752,6 +754,13 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     )
                 if bars.empty:
                     raise ValueError("Symbol absent from dataset")
+                ds_qual = meta.get("quality") or {}
+                if str(ds_qual.get("coverage_status") or "") == "MISSING_COVERAGE" or (
+                    "in_universe" in bars.columns and int(bars["in_universe"].fillna(True).sum()) == 0
+                ):
+                    raise ValueError(
+                        "MISSING_COVERAGE: Dataset contains zero eligible in-universe observations for requested period."
+                    )
                 bars = bars.sort_values(["timestamp", "symbol"]).reset_index(drop=True)
                 if req.adjusted and not meta.get("has_actions"):
                     raise ValueError("Map action columns on a raw dataset first")
@@ -878,7 +887,15 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                 cal_state = str(cal_qual.get("calendar_state") or "UNVERIFIED")
                 cal_ok = bool(cal_qual.get("calendar_verified_for_acceptance", False))
                 promotable_cost = bool(cost_attr.get("promotable_as_verified_net", False))
-                surv_warn = (meta.get("quality") or {}).get("survivorship_warning") or ""
+                surv_warn = cal_qual.get("survivorship_warning") or ""
+                mem_policy = cal_qual.get("membership_policy")
+                mem_rev = cal_qual.get("membership_revision")
+                pit_mem_ok = bool(cal_qual.get("pit_verified", True))
+                exp_only = bool(cal_qual.get("exploratory_only", False))
+                miss_departing = list(cal_qual.get("missing_departing_members") or [])
+                unres_delist = list(cal_qual.get("unresolved_delistings") or [])
+                partial_dates = list(cal_qual.get("partial_roster_dates") or [])
+                warmup_warns = list(cal_qual.get("warmup_warnings") or [])
                 badges: list[str] = [
                     "SYNTHETIC FIXTURE" if meta["synthetic"] else "HISTORICAL RESEARCH",
                 ]
@@ -886,8 +903,25 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                     badges.append("ILLUSTRATIVE COSTS" if eff_cost_mode == "ILLUSTRATIVE" else f"COST MODE: {eff_cost_mode}")
                 if cal_state != "VERIFIED":
                     badges.append(f"CALENDAR: {cal_state}")
+                if exp_only:
+                    badges.append("EXPLORATORY BASKET")
                 if surv_warn:
                     badges.append("SURVIVORSHIP RISK")
+                if unres_delist:
+                    badges.append("UNRESOLVED DELISTING")
+                if miss_departing or partial_dates or not pit_mem_ok:
+                    badges.append("UNVERIFIED MEMBERSHIP")
+                promotable_net = (
+                    promotable_cost
+                    and cal_ok
+                    and (not meta["synthetic"])
+                    and (not surv_warn)
+                    and pit_mem_ok
+                    and (not exp_only)
+                    and (not miss_departing)
+                    and (not unres_delist)
+                    and (not partial_dates)
+                )
                 result.update(
                     id=key,
                     config=config,
@@ -896,9 +930,20 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                         "calendar_state": cal_state,
                         "calendar_verified_for_acceptance": cal_ok,
                         "cost_mode": eff_cost_mode,
-                        "promotable_as_verified_net": promotable_cost and cal_ok and (not meta["synthetic"]) and (not surv_warn),
+                        "promotable_as_verified_net": promotable_net,
                         "survivorship_warning": surv_warn,
-                        "badges": badges,
+                        "data_revision": data_rev,
+                        "membership_policy": mem_policy,
+                        "membership_revision": mem_rev,
+                        "pit_verified": pit_mem_ok,
+                        "exploratory_only": exp_only,
+                        "missing_departing_members": miss_departing,
+                        "unresolved_delistings": unres_delist,
+                        "partial_roster_dates": partial_dates,
+                        "warmup_warnings": warmup_warns,
+                        "cash_unit": "INR crore",
+                        "derivatives_oi_unit": "contracts",
+                        "badges": list(dict.fromkeys(badges)),
                     },
                 )
                 result = _sanitize_json_numbers(result)
@@ -1749,6 +1794,9 @@ def _ensure_run_summaries(db: Any) -> None:
             "dataset": cfg.get("dataset"),
             "cost_model": cfg.get("cost_model"),
             "synthetic": obj.get("synthetic", False),
+            "superseded": bool(obj.get("superseded", False)),
+            "superseded_reason": obj.get("superseded_reason"),
+            "data_revision": cfg.get("data_revision") or (obj.get("provenance") or {}).get("data_revision"),
             "metrics": obj.get("metrics") or {},
             "provenance": obj.get("provenance") or {},
         }
@@ -1771,6 +1819,9 @@ def _record_run_summary(db: Any, rid: str, obj: dict[str, Any]) -> None:
         "dataset": cfg.get("dataset"),
         "cost_model": cfg.get("cost_model"),
         "synthetic": obj.get("synthetic", False),
+        "superseded": bool(obj.get("superseded", False)),
+        "superseded_reason": obj.get("superseded_reason"),
+        "data_revision": cfg.get("data_revision") or (obj.get("provenance") or {}).get("data_revision"),
         "metrics": obj.get("metrics") or {},
         "provenance": obj.get("provenance") or {},
     }

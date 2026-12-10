@@ -79,11 +79,20 @@ _OPTIONAL_SCHEMA_GUIDES: list[dict[str, Any]] = [
     {
         "dataset_key": "fii_dii",
         "affected_strategies": ["S18"],
-        "required_fields": ["date", "available_at", "fii_net_cr", "dii_net_cr"],
-        "optional_fields": ["fii_fut_idx_long", "fii_fut_idx_short"],
-        "supported_formats": ["DuckDB (fii_dii_flows)", "NSE Participant OI CSV", "CSV/Parquet"],
-        "external_sources": ["NSE fao_participant_oi / NSDL FPI Daily Flows Archive"],
-        "notes": "Requires EOD release timestamps (>= 18:00 IST) so signals never leak into earlier intraday closes.",
+        "required_fields": ["session_date", "venue_scope", "investor_category", "gross_buy_cr", "gross_sell_cr", "net_cr", "frequency", "provisional_status", "available_at", "raw_sha256"],
+        "optional_fields": ["published_at", "release_evidence"],
+        "supported_formats": ["DuckDB (fii_dii_cash_flows)", "NSE Cash Activity CSV", "NSDL FPI CSV"],
+        "external_sources": ["NSE Official FII/DII Cash Market Activity / Combined NSE+BSE+MSEI / NSDL FPI Daily Flows"],
+        "notes": "Requires daily INR crore cash flows with EOD release evidence (never derivatives contracts or monthly aggregates).",
+    },
+    {
+        "dataset_key": "fno_participant_oi",
+        "affected_strategies": ["Derivatives Positioning Context"],
+        "required_fields": ["session_date", "participant", "instrument_category", "long_contracts", "short_contracts", "net_contracts", "available_at"],
+        "optional_fields": ["metric_kind", "vintage_id", "raw_sha256"],
+        "supported_formats": ["DuckDB (fno_participant_positions)", "NSE fao_participant_oi CSV"],
+        "external_sources": ["NSE NSCCL fao_participant_oi_<DDMMYYYY>.csv"],
+        "notes": "Contract-denominated participant derivatives OI; strictly separated from cash INR crore flows.",
     },
     {
         "dataset_key": "delivery_pct",
@@ -118,34 +127,136 @@ def load_auxiliary_optional_data(
         if is_synthetic:
             return opt
 
-        # 1. Macro series pivoted wide with available_at
-        m_rows = db.execute("SELECT date, series_id, value, available_at FROM macro_series ORDER BY date").fetchall()
-        if m_rows:
-            mdf = pd.DataFrame(m_rows, columns=["timestamp", "series_id", "value", "available_at"])
-            piv = mdf.pivot_table(index="timestamp", columns="series_id", values="value", aggfunc="last").sort_index()
-            piv["timestamp"] = pd.to_datetime(piv.index).tz_localize(IST)
-            piv["available_at"] = piv["timestamp"] + pd.Timedelta(hours=18)
-            opt["macro"] = piv.reset_index(drop=True)
-
-        # 2. FII/DII participant flows (available EOD)
-        f_rows = db.execute(
-            "SELECT date, available_at, fii_net_cr, dii_net_cr, fii_fut_idx_long, fii_fut_idx_short FROM fii_dii_flows ORDER BY date"
+        # 1. Macro observations in long format preserving per-series, per-vintage available_at (NEVER inventing 18:00 IST)
+        m_obs = db.execute(
+            """
+            SELECT observation_date, series_id, value, available_at, unit, frequency, vintage_id, source, quality_disposition
+            FROM macro_observations
+            WHERE quality_disposition NOT IN ('REFERENCE_ONLY', 'QUARANTINED')
+              AND available_at IS NOT NULL AND available_at != ''
+              AND value IS NOT NULL
+            ORDER BY observation_date, available_at
+            """
         ).fetchall()
-        if f_rows:
-            opt["fii_dii"] = pd.DataFrame(
-                f_rows, columns=["date", "available_at", "fii_net_cr", "dii_net_cr", "fii_fut_idx_long", "fii_fut_idx_short"]
+        m_legacy = db.execute(
+            """
+            SELECT date, series_id, value, available_at, 'unknown' AS unit, 'daily' AS frequency, 'legacy' AS vintage_id, source, 'VALID' AS quality_disposition
+            FROM macro_series
+            WHERE available_at IS NOT NULL AND available_at != '' AND value IS NOT NULL
+            ORDER BY date
+            """
+        ).fetchall()
+        m_all = list(m_obs) if m_obs else []
+        if m_legacy:
+            obs_keys = {(str(r[1]), str(r[0])) for r in m_all}
+            for lr in m_legacy:
+                if (str(lr[1]), str(lr[0])) not in obs_keys:
+                    m_all.append(lr)
+        if m_all:
+            mdf = pd.DataFrame(
+                m_all,
+                columns=["timestamp", "series_id", "value", "available_at", "unit", "frequency", "vintage_id", "source", "quality_disposition"],
+            )
+            opt["macro"] = mdf
+
+        # 2. FII/DII daily cash flows (INR crore only; never participant OI contracts or monthly aggregates!)
+        c_rows = db.execute(
+            """
+            SELECT session_date, venue_scope, investor_category, gross_buy_cr, gross_sell_cr, net_cr,
+                   frequency, provisional_status, source, release_evidence, available_at
+            FROM fii_dii_cash_flows
+            WHERE frequency = 'daily'
+              AND quality_disposition NOT IN ('REFERENCE_ONLY', 'QUARANTINED')
+              AND net_cr IS NOT NULL
+              AND available_at IS NOT NULL AND available_at != ''
+              AND release_evidence != 'unverified_release_time'
+            ORDER BY session_date, available_at
+            """
+        ).fetchall()
+        if c_rows:
+            cdf = pd.DataFrame(
+                c_rows,
+                columns=[
+                    "date", "venue_scope", "investor_category", "gross_buy_cr", "gross_sell_cr",
+                    "net_cr", "frequency", "provisional_status", "source", "release_evidence", "available_at",
+                ],
+            )
+            # Keep single coherent venue scope (prefer NSE_ONLY, then NSE_BSE_MSEI_COMBINED, then NSDL_FPI)
+            preferred_venues = ("NSE_ONLY", "NSE_BSE_MSEI_COMBINED", "NSDL_FPI")
+            chosen_venue = next((v for v in preferred_venues if v in set(cdf["venue_scope"])), str(cdf["venue_scope"].iloc[0]))
+            cdf = cdf[cdf["venue_scope"] == chosen_venue].copy()
+            piv_f = cdf.pivot_table(index="date", columns="investor_category", values="net_cr", aggfunc="last")
+            # Combine per-date metadata conservatively: max available_at across categories on that date
+            meta_by_dt = (
+                cdf.groupby("date", as_index=True)
+                .agg(
+                    available_at=("available_at", "max"),
+                    venue_scope=("venue_scope", "first"),
+                    frequency=("frequency", "first"),
+                    provisional_status=("provisional_status", "first"),
+                    source=("source", "first"),
+                    release_evidence=("release_evidence", "first"),
+                )
+            )
+            fii_series = piv_f["FII"] if "FII" in piv_f.columns else (piv_f["FPI"] if "FPI" in piv_f.columns else pd.Series(float("nan"), index=piv_f.index))
+            dii_series = piv_f["DII"] if "DII" in piv_f.columns else pd.Series(float("nan"), index=piv_f.index)
+            daily_cash_df = meta_by_dt.copy()
+            daily_cash_df["fii_net_cr"] = fii_series
+            daily_cash_df["dii_net_cr"] = dii_series
+            daily_cash_df["unit"] = "INR crore"
+            daily_cash_df = daily_cash_df.reset_index().sort_values("date").reset_index(drop=True)
+            opt["fii_dii"] = daily_cash_df
+        else:
+            # Check legacy fii_dii_flows ONLY for genuine non-derivatives cash rows
+            leg_rows = db.execute(
+                """
+                SELECT date, available_at, fii_net_cr, dii_net_cr, source
+                FROM fii_dii_flows
+                WHERE coalesce(source, '') NOT IN ('', 'nse_fao_participant_oi')
+                  AND fii_net_cr IS NOT NULL
+                  AND available_at IS NOT NULL AND available_at != ''
+                ORDER BY date
+                """
+            ).fetchall()
+            if leg_rows:
+                ldf = pd.DataFrame(leg_rows, columns=["date", "available_at", "fii_net_cr", "dii_net_cr", "source"])
+                ldf["frequency"] = "daily"
+                ldf["unit"] = "INR crore"
+                ldf["release_evidence"] = "legacy_cash_row"
+                opt["fii_dii"] = ldf
+
+        # Keep participant derivatives positions and secondary monthly cash separately (never as daily S18 cash)
+        part_rows = db.execute(
+            """
+            SELECT session_date, participant, instrument_category, metric_kind, long_contracts, short_contracts, net_contracts, unit, available_at, source
+            FROM fno_participant_positions
+            ORDER BY session_date
+            """
+        ).fetchall()
+        if part_rows and not check_only:
+            opt["fno_participant_positions"] = pd.DataFrame(
+                part_rows,
+                columns=["session_date", "participant", "instrument_category", "metric_kind", "long_contracts", "short_contracts", "net_contracts", "unit", "available_at", "source"],
             )
 
-        # 3. NSE FO BhavCopy OI & chain
-        fo_rows = db.execute(
-            "SELECT date, symbol, instrument_type, expiry, close, settle_pr, oi, chg_oi, lot_size, spot_close, available_at FROM fno_bhav_oi ORDER BY date"
-        ).fetchall()
-        if fo_rows:
-            opt["fno_chain"] = pd.DataFrame(
-                fo_rows,
-                columns=["date", "symbol", "instrument_type", "expiry", "close", "settle_pr", "oi", "chg_oi", "lot_size", "spot_close", "available_at"],
+        # 3. NSE FO BhavCopy OI & chain — ONLY attach futures chain when bars actually represent derivatives/futures (not cash equity!)
+        has_deriv_bars = False
+        if bars is not None and not bars.empty:
+            iids = bars["instrument_id"].astype(str) if "instrument_id" in bars.columns else pd.Series("", index=bars.index)
+            has_deriv_bars = bool(
+                iids.str.startswith(("NSE_FO|", "MCX_FO|", "NCD_FO|")).any()
+                or ("oi" in bars.columns and float(bars["oi"].fillna(0).abs().sum()) > 0.0)
             )
-            opt["has_futures_chain"] = True
+        if has_deriv_bars:
+            fo_rows = db.execute(
+                "SELECT date, symbol, instrument_type, expiry, close, settle_pr, oi, chg_oi, lot_size, spot_close, available_at FROM fno_bhav_oi WHERE oi IS NOT NULL AND oi > 0 ORDER BY date"
+            ).fetchall()
+            if fo_rows:
+                opt["fno_chain"] = pd.DataFrame(
+                    fo_rows,
+                    columns=["date", "symbol", "instrument_type", "expiry", "close", "settle_pr", "oi", "chg_oi", "lot_size", "spot_close", "available_at"],
+                )
+                opt["has_futures_chain"] = True
 
         # 4. Delivery % (optional for S11 execution; skip heavy 176k-row load during capability checks)
         if not check_only and not bars.empty:
@@ -205,6 +316,9 @@ class ScopeAssembleRequest(BaseModel):
     sectors: list[str] | None = None
     industries: list[str] | None = None
     universe_id: str | None = None
+    universe_policy: Literal["AUTO", "HISTORICAL_PIT", "CURRENT_BASKET_EXPLORATORY"] = "AUTO"
+    allow_pre_entry_warmup: bool = False
+    expected_count: int | None = None
     warmup_bars: int = Field(0, ge=0, le=500)
 
 
@@ -344,6 +458,9 @@ def assemble_market_scope_endpoint(req: ScopeAssembleRequest):
         sectors=req.sectors,
         industries=req.industries,
         universe_id=req.universe_id,
+        universe_policy=req.universe_policy,
+        allow_pre_entry_warmup=req.allow_pre_entry_warmup,
+        expected_count=req.expected_count,
         warmup_bars=req.warmup_bars,
         root=data.ROOT,
     )

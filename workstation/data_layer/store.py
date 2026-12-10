@@ -466,6 +466,134 @@ _MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "006_p0_institutional_repairs",
+        """
+        CREATE TABLE IF NOT EXISTS fno_participant_positions(
+            session_date VARCHAR,
+            participant VARCHAR,
+            instrument_category VARCHAR,
+            metric_kind VARCHAR,
+            long_contracts DOUBLE,
+            short_contracts DOUBLE,
+            net_contracts DOUBLE,
+            unit VARCHAR DEFAULT 'contracts',
+            vintage_id VARCHAR,
+            source VARCHAR,
+            published_at VARCHAR,
+            first_seen_at VARCHAR,
+            fetched_at VARCHAR,
+            available_at VARCHAR,
+            raw_sha256 VARCHAR,
+            PRIMARY KEY (session_date, participant, instrument_category, metric_kind, vintage_id, source)
+        );
+        CREATE TABLE IF NOT EXISTS fii_dii_cash_flows(
+            session_date VARCHAR,
+            venue_scope VARCHAR,
+            investor_category VARCHAR,
+            gross_buy_cr DOUBLE,
+            gross_sell_cr DOUBLE,
+            net_cr DOUBLE,
+            currency VARCHAR DEFAULT 'INR',
+            scale VARCHAR DEFAULT 'crore',
+            frequency VARCHAR,
+            provisional_status VARCHAR,
+            source VARCHAR,
+            release_evidence VARCHAR,
+            published_at VARCHAR,
+            first_seen_at VARCHAR,
+            fetched_at VARCHAR,
+            available_at VARCHAR,
+            raw_sha256 VARCHAR,
+            vintage_id VARCHAR,
+            quality_disposition VARCHAR DEFAULT 'VALID',
+            PRIMARY KEY (session_date, venue_scope, investor_category, frequency, source, vintage_id)
+        );
+        CREATE TABLE IF NOT EXISTS macro_observations(
+            series_id VARCHAR,
+            observation_date VARCHAR,
+            period_start VARCHAR,
+            period_end VARCHAR,
+            effective_date VARCHAR,
+            value DOUBLE,
+            unit VARCHAR,
+            frequency VARCHAR,
+            nominal_currency VARCHAR,
+            provisional_status VARCHAR,
+            source VARCHAR,
+            source_id VARCHAR,
+            source_url VARCHAR,
+            calendar VARCHAR,
+            published_at VARCHAR,
+            first_seen_at VARCHAR,
+            fetched_at VARCHAR,
+            available_at VARCHAR,
+            vintage_id VARCHAR,
+            raw_sha256 VARCHAR,
+            release_evidence VARCHAR,
+            quality_disposition VARCHAR DEFAULT 'VALID',
+            regime_notes VARCHAR,
+            PRIMARY KEY (series_id, observation_date, source_id, vintage_id, raw_sha256)
+        );
+        CREATE TABLE IF NOT EXISTS index_valuations(
+            index_name VARCHAR,
+            session_date VARCHAR,
+            pe DOUBLE,
+            pb DOUBLE,
+            div_yield DOUBLE,
+            frequency VARCHAR,
+            source VARCHAR,
+            source_id VARCHAR,
+            source_url VARCHAR,
+            published_at VARCHAR,
+            first_seen_at VARCHAR,
+            fetched_at VARCHAR,
+            available_at VARCHAR,
+            vintage_id VARCHAR,
+            raw_sha256 VARCHAR,
+            quality_disposition VARCHAR DEFAULT 'REFERENCE_ONLY',
+            methodology_notes VARCHAR,
+            PRIMARY KEY (index_name, session_date, source_id, vintage_id, raw_sha256)
+        );
+        CREATE TABLE IF NOT EXISTS reference_bundle_imports(
+            bundle_id VARCHAR PRIMARY KEY,
+            bundle_name VARCHAR,
+            snapshot_date VARCHAR,
+            observations_sha256 VARCHAR,
+            manifest_sha256 VARCHAR,
+            coverage_match BOOLEAN,
+            total_rows INTEGER,
+            valid_rows INTEGER,
+            rejected_rows INTEGER,
+            usage_policy VARCHAR,
+            manifest_json VARCHAR,
+            coverage_report_json VARCHAR,
+            imported_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS staged_observations(
+            bundle_id VARCHAR,
+            series_id VARCHAR,
+            observation_date VARCHAR,
+            value DOUBLE,
+            unit VARCHAR,
+            frequency VARCHAR,
+            source_id VARCHAR,
+            source_url VARCHAR,
+            raw_sha256 VARCHAR,
+            validation_status VARCHAR,
+            rejection_reason VARCHAR,
+            staged_at VARCHAR,
+            PRIMARY KEY (bundle_id, series_id, observation_date)
+        );
+        CREATE TABLE IF NOT EXISTS data_revisions(
+            revision_id VARCHAR PRIMARY KEY,
+            domain VARCHAR,
+            change_type VARCHAR,
+            summary_json VARCHAR,
+            created_at VARCHAR
+        );
+        """,
+    ),
 ]
 
 
@@ -600,3 +728,58 @@ def write_partitioned_snapshot(
                 tmp_name.unlink(missing_ok=True)
 
     return {"partition_path": str(part_path), "flat_path": str(flat_path)}
+
+
+def record_data_revision(
+    domain: str,
+    change_type: str,
+    summary: dict[str, Any],
+    *,
+    revision_id: str | None = None,
+    root: Path | None = None,
+) -> str:
+    """Append an immutable revision entry when datasets, auxiliary inputs, or migrations change."""
+    import json
+
+    now_iso = datetime.now(UTC).isoformat()
+    payload = json.dumps(summary, sort_keys=True, default=str)
+    rev_id = revision_id or digest_bytes(f"{domain}|{change_type}|{payload}|{now_iso}".encode())[:24]
+    with connect(root) as db:
+        db.execute(
+            "INSERT OR IGNORE INTO data_revisions VALUES (?, ?, ?, ?, ?)",
+            [rev_id, domain, change_type, payload, now_iso],
+        )
+    return rev_id
+
+
+def get_data_revision_token(root: Path | None = None) -> str:
+    """Compute a deterministic revision token representing current data & auxiliary input state."""
+    import json
+
+    with connect(root) as db:
+        revs = db.execute(
+            "SELECT revision_id, domain, change_type FROM data_revisions ORDER BY created_at, revision_id"
+        ).fetchall()
+        counts = {
+            "fii_cash": db.execute(
+                "SELECT count(*), coalesce(max(fetched_at), '') FROM fii_dii_cash_flows"
+            ).fetchone(),
+            "fii_legacy": db.execute("SELECT count(*) FROM fii_dii_flows").fetchone(),
+            "fno_part": db.execute(
+                "SELECT count(*), coalesce(max(fetched_at), '') FROM fno_participant_positions"
+            ).fetchone(),
+            "macro_obs": db.execute(
+                "SELECT count(*), coalesce(max(fetched_at), '') FROM macro_observations"
+            ).fetchone(),
+            "macro_legacy": db.execute("SELECT count(*) FROM macro_series").fetchone(),
+            "fno_bhav": db.execute("SELECT count(*) FROM fno_bhav_oi").fetchone(),
+            "membership": db.execute(
+                "SELECT count(*), coalesce(max(available_at), '') FROM membership_intervals"
+            ).fetchone(),
+        }
+    token_obj = {
+        "revisions": [list(r) for r in revs],
+        "counts": {k: list(v) if v else [] for k, v in counts.items()},
+    }
+    return digest_bytes(json.dumps(token_obj, sort_keys=True).encode())[:24]
+

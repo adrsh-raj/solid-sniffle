@@ -14,6 +14,7 @@ def export_ic_memo_html(dossier: dict[str, Any], decisions: list[dict[str, Any]]
     sc = dossier.get("scorecard") or {}
     val = dossier.get("validation_summary") or {}
     metrics = dossier.get("run_metrics") or {}
+    prov = dossier.get("provenance_summary") or {}
     blocks = sc.get("hard_blocks") or []
     warns = val.get("warnings") or []
 
@@ -52,6 +53,7 @@ th {{ background:#1e293b; color:#fbbf24; }}
 <div class="block"><h3>Hard Integrity / Promotion Blocks</h3><ul>{block_html}</ul></div>
 <h2>Backtest & Validation Summary</h2>
 <p>Total Return: {metrics.get('total_return')} | Max Drawdown: {metrics.get('max_drawdown')} | Trial Count: {val.get('trial_count')} | DSR: {val.get('dsr')} | PBO: {val.get('pbo')}</p>
+<p><b>Provenance & Units:</b> Membership={html.escape(str(prov.get('membership_policy') or 'direct'))} (Rev: {html.escape(str(prov.get('membership_revision') or 'n/a'))}, Exploratory={prov.get('exploratory_only')}) | DataRev={html.escape(str(prov.get('data_revision') or 'n/a'))} | Cash={html.escape(str(prov.get('cash_unit') or 'INR crore'))} | Derivatives={html.escape(str(prov.get('derivatives_oi_unit') or 'contracts'))} | CostMode={html.escape(str(prov.get('cost_mode') or 'n/a'))}</p>
 <ul>{warn_html}</ul>
 <h2>Scorecard Breakdown (Missing Evidence = 0.0)</h2>
 <table><thead><tr><th>Criterion</th><th>Weight</th><th>Weighted Points</th></tr></thead><tbody>{rows_html}</tbody></table>
@@ -67,6 +69,7 @@ def export_ic_memo_pdf(dossier: dict[str, Any], decisions: list[dict[str, Any]] 
     styles = getSampleStyleSheet()
     sc = dossier.get("scorecard") or {}
     val = dossier.get("validation_summary") or {}
+    prov = dossier.get("provenance_summary") or {}
     blocks = sc.get("hard_blocks") or []
 
     story: list[Any] = [
@@ -74,6 +77,8 @@ def export_ic_memo_pdf(dossier: dict[str, Any], decisions: list[dict[str, Any]] 
         Spacer(1, 8),
         Paragraph(f"Dossier ID: {dossier['dossier_id']} | Score: {sc.get('total_score', 0)}/100 | Synthetic: {dossier.get('synthetic')}", styles["Normal"]),
         Spacer(1, 6),
+        Paragraph(f"<b>Provenance & Units:</b> Membership={html.escape(str(prov.get('membership_policy') or 'direct'))} (Exploratory={prov.get('exploratory_only')}) | Cash={html.escape(str(prov.get('cash_unit') or 'INR crore'))} | Derivatives={html.escape(str(prov.get('derivatives_oi_unit') or 'contracts'))}", styles["Normal"]),
+        Spacer(1, 4),
         Paragraph(f"<b>Hypothesis:</b> {html.escape(str(dossier.get('hypothesis', '')))}", styles["Normal"]),
         Spacer(1, 4),
         Paragraph(f"<b>Economic Rationale:</b> {html.escape(str(dossier.get('economic_rationale', '')))}", styles["Normal"]),

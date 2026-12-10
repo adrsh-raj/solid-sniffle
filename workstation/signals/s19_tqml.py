@@ -9,7 +9,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 from scipy.stats import rankdata
 
-from .base import StrategyPlugin, extract_sector_map
+from .base import StrategyPlugin, extract_sector_map, pivot_universe_mask
 
 
 class S19Parameters(BaseModel):
@@ -55,6 +55,7 @@ class S19TechnicalQualityMomentumLowVol(StrategyPlugin):
         opt = optional_data or {}
         smap = extract_sector_map(bars, opt)
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
+        u_mask = pivot_universe_mask(bars, piv.index, piv.columns)
         dates = piv.index.to_list()
         n = len(dates)
         syms = sorted(piv.columns.tolist())
@@ -131,7 +132,7 @@ class S19TechnicalQualityMomentumLowVol(StrategyPlugin):
         var_label = "fundamental_pit_quality" if fund_pit_ok else "technical_quality_only"
 
         for dt in dates:
-            active_syms = [s for s in syms if (dt, s) in raw_metrics]
+            active_syms = [s for s in syms if (dt, s) in raw_metrics and bool(u_mask.loc[dt, s])]
             n_act = len(active_syms)
             if n_act < 2:
                 for s in syms:

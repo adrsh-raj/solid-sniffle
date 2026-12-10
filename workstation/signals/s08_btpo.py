@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from pydantic import BaseModel, Field
 
-from .base import StrategyPlugin, clean_optional_float
+from .base import StrategyPlugin, clean_optional_float, pivot_universe_mask
 
 
 class S08Parameters(BaseModel):
@@ -50,23 +50,30 @@ class S08BreadthThrustOverlay(StrategyPlugin):
     ) -> tuple[pd.DataFrame, dict[str, Any]]:
         del optional_data, position_mode
         piv = bars.pivot_table(index="timestamp", columns="symbol", values="close").sort_index()
-        rets = piv.pct_change(fill_method=None)
-        adv_ratio = (rets > 0).sum(axis=1) / piv.notna().sum(axis=1).replace(0, np.nan)
-        adv_ema = adv_ratio.ewm(span=10, adjust=False).mean()
+        u_mask = pivot_universe_mask(bars, piv.index, piv.columns)
+        rets = piv.pct_change(fill_method=None).where(u_mask)
 
         sma20 = piv.rolling(params.sma_fast, min_periods=max(5, params.sma_fast // 2)).mean()
         sma50 = piv.rolling(params.sma_mid, min_periods=max(10, params.sma_mid // 2)).mean()
         sma200 = piv.rolling(params.sma_slow, min_periods=min(40, params.sma_slow)).mean()
 
-        pct20 = (piv > sma20).sum(axis=1) / sma20.notna().sum(axis=1).replace(0, np.nan)
-        pct50 = (piv > sma50).sum(axis=1) / sma50.notna().sum(axis=1).replace(0, np.nan)
-        pct200 = (piv > sma200).sum(axis=1) / sma200.notna().sum(axis=1).replace(0, np.nan)
+        piv_u = piv.where(u_mask)
+        sma20_u = sma20.where(u_mask)
+        sma50_u = sma50.where(u_mask)
+        sma200_u = sma200.where(u_mask)
+
+        adv_ratio = (rets > 0).sum(axis=1) / piv_u.notna().sum(axis=1).replace(0, np.nan)
+        adv_ema = adv_ratio.ewm(span=10, adjust=False).mean()
+
+        pct20 = (piv_u > sma20_u).sum(axis=1) / sma20_u.notna().sum(axis=1).replace(0, np.nan)
+        pct50 = (piv_u > sma50_u).sum(axis=1) / sma50_u.notna().sum(axis=1).replace(0, np.nan)
+        pct200 = (piv_u > sma200_u).sum(axis=1) / sma200_u.notna().sum(axis=1).replace(0, np.nan)
 
         win_hl = min(params.high_low_window, max(20, len(piv) // 2))
         roll_hi = piv.shift(1).rolling(win_hl, min_periods=min(20, win_hl)).max()
         roll_lo = piv.shift(1).rolling(win_hl, min_periods=min(20, win_hl)).min()
-        n_syms = piv.notna().sum(axis=1).replace(0, np.nan)
-        nh_nl = ((piv > roll_hi).sum(axis=1) - (piv < roll_lo).sum(axis=1)) / n_syms
+        n_syms = piv_u.notna().sum(axis=1).replace(0, np.nan)
+        nh_nl = (((piv_u > roll_hi).sum(axis=1) - (piv_u < roll_lo).sum(axis=1)) / n_syms)
 
         dates = piv.index.to_list()
         rows: list[dict[str, Any]] = []

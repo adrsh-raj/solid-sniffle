@@ -59,6 +59,8 @@ def snapshot(
     require_verified_calendar: bool = False,
     deduplicate_identical: bool = False,
     raw_sha256: str | None = None,
+    scope_identity: dict[str, Any] | None = None,
+    quality_overrides: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     bars, quality, has_actions, has_unsupported_actions, unsupported_reasons = validate_and_inspect_bars(
         frame,
@@ -70,12 +72,16 @@ def snapshot(
         root=ROOT,
         deduplicate_identical=deduplicate_identical,
     )
+    if quality_overrides:
+        quality = {**quality, **quality_overrides}
     encoded = bars.to_csv(
         index=False, float_format="%.17g", lineterminator="\n"
     ).encode()
     identity: list[Any] = [adjustment, synthetic, digest(encoded)]
     if quality.get("calendar_hash"):
         identity.append(quality["calendar_hash"])
+    if scope_identity:
+        identity.append(json.dumps(scope_identity, sort_keys=True))
     key = digest(json.dumps(identity).encode())
 
     part_date = str(bars.timestamp.min().date()) if not bars.empty else "empty"
@@ -117,6 +123,7 @@ def snapshot(
         "has_delivery_pct": "delivery_pct" in bars and bool(bars["delivery_pct"].notna().any()),
         "calendar_id": quality.get("calendar_id"),
         "calendar_hash": quality.get("calendar_hash"),
+        "scope_identity": scope_identity or {},
         "raw_sha256": raw_sha256,
         "parquet_path": paths["partition_path"],
         "code_version": current_code_version(),

@@ -56,18 +56,25 @@ def run(
         ]
         result["fills"] = [
             {
-                k: f[k]
-                for k in (
-                    "id",
-                    "signal_bar",
-                    "fill_bar",
-                    "signal_time",
-                    "timestamp",
-                    "side",
-                    "quantity",
-                    "price",
-                    "cash_after",
-                )
+                **{
+                    k: f[k]
+                    for k in (
+                        "id",
+                        "signal_bar",
+                        "fill_bar",
+                        "signal_time",
+                        "timestamp",
+                        "instrument_id",
+                        "symbol",
+                        "side",
+                        "quantity",
+                        "price",
+                        "execution_price",
+                        "cash_after",
+                    )
+                    if k in f
+                },
+                **({"delisting_terminal_recovery": True} if f.get("delisting_terminal_recovery") else {}),
             }
             for f in result["fills"]
         ]

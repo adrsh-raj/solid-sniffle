@@ -197,6 +197,12 @@ def compute_scorecard(
     lookahead_clean: bool = True,
     pbo: float | None = None,
     prereg_deviations_count: int = 0,
+    membership_verified: bool = True,
+    exploratory_only: bool = False,
+    survivorship_warning: str | None = None,
+    missing_departing_count: int = 0,
+    unresolved_delisting_count: int = 0,
+    partial_roster: bool = False,
     custom_weights: dict[str, float] | None = None,
 ) -> dict[str, Any]:
     """Compute 0-100 IC scorecard with strict 0.0 for missing evidence & non-overridable hard integrity blocks."""
@@ -292,6 +298,14 @@ def compute_scorecard(
         hard_blocks.append(f"EXCESSIVE_PBO_{pbo:.2f}")
     if prereg_deviations_count > 0:
         hard_blocks.append(f"PREREGISTRATION_DEVIATIONS_{prereg_deviations_count}")
+    if exploratory_only or (not membership_verified) or survivorship_warning:
+        hard_blocks.append("UNVERIFIED_OR_EXPLORATORY_MEMBERSHIP")
+    if partial_roster:
+        hard_blocks.append("PARTIAL_UNIVERSE_ROSTER")
+    if missing_departing_count > 0:
+        hard_blocks.append(f"MISSING_DEPARTING_CONSTITUENTS_{missing_departing_count}")
+    if unresolved_delisting_count > 0:
+        hard_blocks.append(f"UNRESOLVED_DELISTING_PRICES_{unresolved_delisting_count}")
 
     return {
         "total_score": total_score,
@@ -399,6 +413,12 @@ def build_and_save_dossier(
         holdout_unlock_count=holdout_uses,
         pbo=pbo,
         prereg_deviations_count=len((prereg_obj or {}).get("deviations") or []),
+        membership_verified=bool(prov.get("pit_verified", True)),
+        exploratory_only=bool(prov.get("exploratory_only", False) or prov.get("membership_policy") == "CURRENT_BASKET_EXPLORATORY"),
+        survivorship_warning=prov.get("survivorship_warning"),
+        missing_departing_count=len(prov.get("missing_departing_members") or []),
+        unresolved_delisting_count=len(prov.get("unresolved_delistings") or []),
+        partial_roster=bool(prov.get("partial_roster_dates")),
         custom_weights=custom_weights,
     )
 
@@ -434,6 +454,18 @@ def build_and_save_dossier(
         },
         "preregistration": prereg_obj,
         "artifact_hashes": artifact_hashes,
+        "provenance_summary": {
+            "data_revision": prov.get("data_revision"),
+            "membership_policy": prov.get("membership_policy"),
+            "membership_revision": prov.get("membership_revision"),
+            "pit_verified": bool(prov.get("pit_verified", True)),
+            "exploratory_only": bool(prov.get("exploratory_only", False)),
+            "survivorship_warning": prov.get("survivorship_warning"),
+            "cash_unit": prov.get("cash_unit", "INR crore"),
+            "derivatives_oi_unit": prov.get("derivatives_oi_unit", "contracts"),
+            "cost_mode": prov.get("cost_mode"),
+            "calendar_state": prov.get("calendar_state"),
+        },
         "scorecard": scorecard,
         "synthetic": synthetic,
         "updated_at": now,

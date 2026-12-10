@@ -114,9 +114,11 @@ DEFAULT_LINKAGE_GRAPH: list[dict[str, Any]] = [
 OPTIONAL_CAPABILITY_KEYS: dict[str, list[str]] = {
     "fundamentals": ["roe", "debt_equity", "eps", "available_at"],
     "results_calendar": ["symbol", "announcement_ts", "eps_actual", "eps_consensus"],
-    "fii_dii": ["date", "fii_net_cr", "dii_net_cr", "available_at"],
+    "fii_dii": ["session_date", "venue_scope", "investor_category", "gross_buy_cr", "gross_sell_cr", "net_cr", "available_at"],
+    "fno_participant_oi": ["session_date", "participant", "instrument_category", "long_contracts", "short_contracts", "net_contracts", "available_at"],
     "india_vix": ["timestamp", "close"],
     "macro": ["USDINR", "BRENT", "US10Y", "DXY", "GOLD"],
+    "index_valuations": ["index_name", "session_date", "pe", "pb", "div_yield"],
     "fno_chain": ["symbol", "expiry", "lot_size", "oi", "spot_close"],
     "constituent_history": ["universe_id", "instrument_id", "effective_from", "available_at"],
     "corporate_actions": ["instrument_id", "ex_date", "shares_per_old", "cash_per_old", "available_at"],
@@ -357,6 +359,32 @@ def compute_capability_matrix(
     with connect(root) as db:
         has_membership = db.execute("SELECT count(*) FROM membership_intervals").fetchone()[0] > 0
         has_actions_table = db.execute("SELECT count(*) FROM corporate_actions").fetchone()[0] > 0
+        daily_cash_rows = db.execute(
+            """
+            SELECT count(*), min(session_date), max(session_date)
+            FROM fii_dii_cash_flows
+            WHERE frequency = 'daily'
+              AND quality_disposition NOT IN ('REFERENCE_ONLY', 'QUARANTINED')
+              AND net_cr IS NOT NULL
+              AND available_at IS NOT NULL AND available_at != ''
+              AND release_evidence != 'unverified_release_time'
+            """
+        ).fetchone()
+        legacy_cash_rows = db.execute(
+            """
+            SELECT count(*), min(date), max(date)
+            FROM fii_dii_flows
+            WHERE coalesce(source, '') NOT IN ('', 'nse_fao_participant_oi')
+              AND fii_net_cr IS NOT NULL
+              AND available_at IS NOT NULL AND available_at != ''
+            """
+        ).fetchone()
+        part_oi_stats = db.execute(
+            "SELECT count(DISTINCT session_date), min(session_date), max(session_date) FROM fno_participant_positions"
+        ).fetchone()
+        val_stats = db.execute(
+            "SELECT count(*), min(session_date), max(session_date) FROM index_valuations"
+        ).fetchone()
         custom_avail_row = db.execute(
             "SELECT payload_json FROM reference_configs WHERE key='optional_datasets'"
         ).fetchone()
@@ -379,20 +407,32 @@ def compute_capability_matrix(
     has_dataset_actions = bool(dataset_meta and dataset_meta.get("has_actions"))
     has_oi = bool(dataset_meta and dataset_meta.get("has_oi"))
     has_delivery = bool(dataset_meta and dataset_meta.get("has_delivery_pct"))
+    has_daily_cash = bool((daily_cash_rows and int(daily_cash_rows[0] or 0) > 0) or (legacy_cash_rows and int(legacy_cash_rows[0] or 0) > 0))
+    has_part_oi = bool(part_oi_stats and int(part_oi_stats[0] or 0) > 0)
+    has_index_vals = bool(val_stats and int(val_stats[0] or 0) > 0)
 
     matrix: list[dict[str, Any]] = []
     for key, required_fields in OPTIONAL_CAPABILITY_KEYS.items():
-        if key == "constituent_history":
-            avail = has_membership or bool(custom_avail.get(key))
-        elif key == "corporate_actions":
-            avail = has_actions_table or has_dataset_actions or bool(custom_avail.get(key))
-        elif key == "fno_chain":
-            avail = has_oi and bool(custom_avail.get(key))
-        else:
-            avail = bool(custom_avail.get(key))
-
         reg_entry = cap_table.get(key, {})
         detail = custom_avail.get(key)
+        detail_avail = bool(detail.get("available", True)) if isinstance(detail, dict) else bool(detail)
+        reg_status = str(reg_entry.get("status") or "")
+
+        if key == "constituent_history":
+            avail = has_membership or detail_avail
+        elif key == "corporate_actions":
+            avail = has_actions_table or has_dataset_actions or detail_avail
+        elif key == "fii_dii":
+            avail = has_daily_cash
+        elif key == "fno_participant_oi":
+            avail = has_part_oi
+        elif key == "index_valuations":
+            avail = has_index_vals
+        elif key == "fno_chain":
+            avail = has_oi and (detail_avail if detail is not None else False) and reg_status != "NEEDS DATA"
+        else:
+            avail = detail_avail and reg_status != "NEEDS DATA"
+
         prov = reg_entry.get("provenance") or (detail if isinstance(detail, dict) else {})
         if avail:
             extra_msg = ""
@@ -410,6 +450,13 @@ def compute_capability_matrix(
                 if isinstance(detail, dict) and detail.get("pit_filing_timestamp_verified") is False
                 else "VERIFIED"
             )
+            cov_s = reg_entry.get("coverage_start") or (detail.get("start") if isinstance(detail, dict) else None)
+            cov_e = reg_entry.get("coverage_end") or (detail.get("end") if isinstance(detail, dict) else None)
+            if key == "fno_participant_oi" and part_oi_stats and not cov_s:
+                cov_s, cov_e = str(part_oi_stats[1]), str(part_oi_stats[2])
+            if key == "index_valuations" and val_stats and not cov_s:
+                cov_s, cov_e = str(val_stats[1]), str(val_stats[2])
+                verif = reg_entry.get("verification_status") or "REFERENCE_ONLY"
             matrix.append({
                 "dataset_key": key,
                 "status": "AVAILABLE",
@@ -418,15 +465,17 @@ def compute_capability_matrix(
                 "verification_status": verif,
                 "provenance": prov,
                 "available_at": reg_entry.get("available_at") or (detail.get("ingested_at") if isinstance(detail, dict) else None),
-                "coverage_start": reg_entry.get("coverage_start") or (detail.get("start") if isinstance(detail, dict) else None),
-                "coverage_end": reg_entry.get("coverage_end") or (detail.get("end") if isinstance(detail, dict) else None),
+                "coverage_start": cov_s,
+                "coverage_end": cov_e,
                 "message": f"{key} loaded and ready.{extra_msg}",
             })
         else:
             extra = ""
             if key == "fno_chain" and not has_oi:
                 extra = " (open interest / futures chain not present)"
-            if key == "corporate_actions" and not has_delivery:
+            elif key == "fii_dii" and isinstance(prov, dict) and prov.get("note"):
+                extra = f" ({prov['note']})"
+            elif key == "corporate_actions" and not has_delivery:
                 extra = " (upload raw OHLC with share_multiplier & dividend or corporate_actions table)"
             matrix.append({
                 "dataset_key": key,

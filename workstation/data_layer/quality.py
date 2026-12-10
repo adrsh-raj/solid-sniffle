@@ -20,6 +20,9 @@ OPTIONAL_FIELDS = [
     "action_type",
     "available_at",
     "instrument_id",
+    "in_universe",
+    "eligibility_reason",
+    "delisting_recovery",
 ]
 
 
@@ -57,7 +60,11 @@ def validate_and_inspect_bars(
         raise ValueError("Action columns require raw OHLC")
 
     # Optional columns that may legitimately be null per-row when present vs required core fields
-    required_subset = [c for c in keys if c not in ("bid", "ask", "oi", "delivery_pct", "action_type", "available_at", "instrument_id")]
+    required_subset = [
+        c
+        for c in keys
+        if c not in ("bid", "ask", "oi", "delivery_pct", "action_type", "available_at", "instrument_id", "eligibility_reason", "delisting_recovery")
+    ]
     if bars.empty or bars[required_subset].isna().any().any():
         raise ValueError("Empty dataset or missing mapped values")
 
@@ -79,14 +86,21 @@ def validate_and_inspect_bars(
             else avail.dt.tz_convert("Asia/Kolkata")
         )
 
+    if "in_universe" in bars:
+        bars["in_universe"] = bars["in_universe"].fillna(True).astype(bool)
+    if "eligibility_reason" in bars:
+        bars["eligibility_reason"] = bars["eligibility_reason"].fillna("direct").astype(str)
+
     numeric_cols = [
-        c for c in bars.columns if c not in ("symbol", "timestamp", "action_type", "available_at", "instrument_id")
+        c
+        for c in bars.columns
+        if c not in ("symbol", "timestamp", "action_type", "available_at", "instrument_id", "in_universe", "eligibility_reason")
     ]
     bars[numeric_cols] = bars[numeric_cols].apply(pd.to_numeric, errors="raise").astype(float)
 
     for col in numeric_cols:
         series = bars[col]
-        if col in ("bid", "ask", "oi", "delivery_pct"):
+        if col in ("bid", "ask", "oi", "delivery_pct", "delisting_recovery"):
             non_null = series.dropna()
             if not np.isfinite(non_null).all() or (non_null < 0).any():
                 raise ValueError(f"Invalid numeric value in {col}")

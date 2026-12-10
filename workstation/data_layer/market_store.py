@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 
 from .. import data
-from .pit import resolve_membership_as_of
+from .pit import resolve_membership_as_of, resolve_membership_panel
 from .reference import register_instruments, register_membership_intervals
 from .store import connect, digest_bytes, get_root
 
@@ -957,6 +957,9 @@ def assemble_scope_dataset(
     sectors: list[str] | None = None,
     industries: list[str] | None = None,
     universe_id: str | None = None,
+    universe_policy: str = "AUTO",
+    allow_pre_entry_warmup: bool = False,
+    expected_count: int | None = None,
     warmup_bars: int = 0,
     min_bars_per_symbol: int = 5,
     root: Path | None = None,
@@ -965,7 +968,7 @@ def assemble_scope_dataset(
     target_root = Path(root) if root is not None else get_root()
     with connect(target_root) as db:
         master_rows = db.execute(
-            "SELECT internal_id, symbol, sector, industry, segment, market_cap_bucket, listing_date FROM instrument_master"
+            "SELECT internal_id, symbol, sector, industry, segment, market_cap_bucket, listing_date, effective_to, active FROM instrument_master"
         ).fetchall()
         iv_rows = [
             {
@@ -982,6 +985,9 @@ def assemble_scope_dataset(
                 "SELECT universe_id, instrument_id, symbol, effective_from, effective_to, available_at, source, is_member FROM membership_intervals"
             ).fetchall()
         ]
+        ca_rows = db.execute(
+            "SELECT instrument_id, symbol, ex_date, action_type, cash_per_old, supported, unsupported_reason, source FROM corporate_actions"
+        ).fetchall()
         cat_rows = db.execute(
             "SELECT DISTINCT instrument_id, symbol, segment, adjustment FROM market_bars_catalog WHERE timeframe=?",
             [timeframe],
@@ -997,10 +1003,21 @@ def assemble_scope_dataset(
 
     cat_by_id = {str(r[0]): r for r in cat_rows}
     cat_by_sym = {str(r[1]): r for r in cat_rows}
-    warnings: list[str] = []
+    surv_warnings: list[str] = []
+    warmup_warnings: list[str] = []
 
     target_iids: list[str] = []
     target_syms: list[str] = []
+    effective_policy = str(universe_policy or "AUTO").upper()
+    exploratory_only = False
+    pit_verified = True
+    coverage_status = "DIRECT_SCOPE"
+    mem_rev = "direct"
+    pit_rows_for_panel: list[dict[str, Any]] = []
+    uid_resolved: str | None = None
+    partial_roster_dates: list[str] = []
+    missing_departing_members: list[dict[str, Any]] = []
+    unresolved_delistings: list[dict[str, Any]] = []
 
     sc = scope_type.upper()
     if sc == "SINGLE":
@@ -1039,26 +1056,65 @@ def assemble_scope_dataset(
     elif sc in ("NIFTY_50", "NIFTY_100", "NIFTY_200", "NIFTY_500", "INDEX_UNIVERSE"):
         uid_map = {"NIFTY_50": "NIFTY50", "NIFTY_100": "NIFTY100", "NIFTY_200": "NIFTY200", "NIFTY_500": "NIFTY500"}
         uid = universe_id or uid_map.get(sc, "NIFTY200")
-        as_of_dt = (
-            f"{end_date[:10]}T23:59:59+05:30"
-            if end_date
-            else datetime.now(UTC).isoformat()
-        )
-        pit = resolve_membership_as_of(iv_rows, as_of_dt, universe_id=uid)
-        if not pit.get("members"):
-            # Fallback ONLY when exploring historical date ranges using CURRENT_CONSTITUENT_BACKFILL
-            bf_rows = [
-                r for r in iv_rows
-                if r.get("universe_id") == uid
-                and ("BACKFILL" in str(r.get("source", "")).upper() or "SURVIVORSHIP" in str(r.get("source", "")).upper())
-            ]
+        uid_resolved = uid
+        uid_ivs = [r for r in iv_rows if r.get("universe_id") == uid]
+        pit_rows_for_panel = [
+            r
+            for r in uid_ivs
+            if not any(k in str(r.get("source", "")).upper() for k in ("SURVIVORSHIP", "BACKFILL", "UNDATED", "UNKNOWN"))
+        ]
+        bf_rows = [
+            r
+            for r in uid_ivs
+            if any(k in str(r.get("source", "")).upper() for k in ("SURVIVORSHIP", "BACKFILL", "UNDATED", "UNKNOWN"))
+        ]
+        as_of_end = f"{end_date[:10]}T23:59:59+05:30" if end_date else datetime.now(UTC).isoformat()
+
+        if effective_policy == "CURRENT_BASKET_EXPLORATORY":
+            exploratory_only = True
+            pit_verified = False
+            coverage_status = "BACKFILL_UNVERIFIED"
+            pit = resolve_membership_as_of(bf_rows or pit_rows_for_panel, as_of_end, universe_id=uid)
+            surv_warnings.append(
+                pit.get("survivorship_warning")
+                or f"CURRENT_BASKET_EXPLORATORY: {uid} retrospective current basket does not establish historical eligibility."
+            )
+            for mem in pit.get("members", []):
+                target_iids.append(str(mem["instrument_id"]))
+                target_syms.append(str(mem["symbol"]))
+        elif pit_rows_for_panel:
+            effective_policy = "HISTORICAL_PIT"
+            start_bound = start_date[:10] if start_date else "0000-01-01"
+            end_bound = end_date[:10] if end_date else "9999-12-31"
+            for r in pit_rows_for_panel:
+                ef = str(r.get("effective_from") or "")[:10]
+                et = str(r.get("effective_to") or "")[:10] if r.get("effective_to") else None
+                if ef <= end_bound and (et is None or et >= start_bound):
+                    target_iids.append(str(r["instrument_id"]))
+                    target_syms.append(str(r["symbol"]))
+            if not target_iids:
+                raise ValueError(
+                    f"MISSING_COVERAGE: Zero eligible historical constituents for {uid} overlapping {start_bound}..{end_bound}."
+                )
+        else:
+            if effective_policy == "HISTORICAL_PIT":
+                raise ValueError(
+                    f"NEEDS DATA: Historical PIT membership intervals missing for {uid}; cannot run HISTORICAL_PIT scope."
+                )
             if bf_rows:
+                effective_policy = "CURRENT_BASKET_EXPLORATORY"
+                exploratory_only = True
+                pit_verified = False
+                coverage_status = "BACKFILL_UNVERIFIED"
+                mem_rev = "exploratory_backfill"
                 pit = resolve_membership_as_of(bf_rows, datetime.now(UTC).isoformat(), universe_id=uid)
-        if pit.get("survivorship_warning"):
-            warnings.append(pit["survivorship_warning"])
-        for mem in pit.get("members", []):
-            target_iids.append(str(mem["instrument_id"]))
-            target_syms.append(str(mem["symbol"]))
+                if pit.get("survivorship_warning"):
+                    surv_warnings.append(pit["survivorship_warning"])
+                for mem in pit.get("members", []):
+                    target_iids.append(str(mem["instrument_id"]))
+                    target_syms.append(str(mem["symbol"]))
+            else:
+                raise ValueError(f"MISSING_COVERAGE: Zero membership intervals available for {uid}.")
     elif sc == "INDEX":
         if symbols:
             for s in symbols:
@@ -1111,6 +1167,149 @@ def assemble_scope_dataset(
             f"({start_date or 'min'}..{end_date or 'max'}). Download or adjust timeframe first."
         )
 
+    # Apply separated eligibility layer per bar date when resolving historical PIT index membership
+    raw_df = raw_df.copy()
+    ts_parsed = pd.to_datetime(raw_df["timestamp"])
+    ts_ist = ts_parsed.dt.tz_localize(IST) if ts_parsed.dt.tz is None else ts_parsed.dt.tz_convert(IST)
+    raw_df["_bar_day"] = ts_ist.dt.strftime("%Y-%m-%d")
+    has_delisting_recovery = False
+
+    if effective_policy == "HISTORICAL_PIT" and uid_resolved is not None and pit_rows_for_panel:
+        bar_dates = sorted(raw_df["_bar_day"].unique().tolist())
+        panel = resolve_membership_panel(
+            pit_rows_for_panel,
+            bar_dates,
+            universe_id=uid_resolved,
+            expected_count=expected_count,
+        )
+        mem_rev = str(panel.get("membership_revision") or "pit")
+        coverage_status = str(panel.get("coverage_status") or "VERIFIED_PIT")
+        partial_roster_dates = list(panel.get("partial_roster_dates") or [])
+        if not panel.get("pit_verified"):
+            pit_verified = False
+            if panel.get("survivorship_warning"):
+                surv_warnings.append(str(panel["survivorship_warning"]))
+
+        union_active_iids = panel.get("union_iids") or []
+        if not union_active_iids:
+            raise ValueError(
+                f"MISSING_COVERAGE: Zero eligible historical constituents for {uid_resolved} across {bar_dates[0]}..{bar_dates[-1]}."
+            )
+
+        present_iids = set(raw_df["instrument_id"].astype(str).unique())
+        for iid in union_active_iids:
+            if iid not in present_iids:
+                pit_verified = False
+                missing_departing_members.append({"instrument_id": iid, "reason": "missing_historical_bars_for_member"})
+        if missing_departing_members:
+            surv_warnings.append(
+                f"MISSING DEPARTING/HISTORICAL MEMBERS ({len(missing_departing_members)}): "
+                + ", ".join(m["instrument_id"] for m in missing_departing_members[:5])
+            )
+
+        # Check terminal corporate actions (delisting/merger/bankruptcy/suspension) for active members whose prices stop early
+        ca_by_iid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for ca_iid, ca_sym, ca_ex, ca_type, ca_cash, ca_sup, ca_unsup, ca_src in ca_rows:
+            if str(ca_type or "").upper() in ("DELISTING", "MERGER", "BANKRUPTCY", "SUSPENSION"):
+                ca_by_iid[str(ca_iid)].append({
+                    "ex_date": str(ca_ex)[:10],
+                    "action_type": str(ca_type).upper(),
+                    "cash_per_old": ca_cash,
+                    "supported": bool(ca_sup),
+                    "reason": ca_unsup,
+                })
+
+        daily_members = panel["daily_members"]
+        first_act = panel["first_active_date"]
+        last_act = panel["last_active_date"]
+        bar_days_set_by_iid = {
+            str(iid): sorted(grp["_bar_day"].unique().tolist())
+            for iid, grp in raw_df.groupby("instrument_id")
+        }
+        delist_recovery_by_row: dict[tuple[str, str], tuple[float, str]] = {}
+        global_last_day = bar_dates[-1]
+
+        for iid in union_active_iids:
+            if iid not in bar_days_set_by_iid:
+                continue
+            iid_days = bar_days_set_by_iid[iid]
+            last_bar_d = iid_days[-1]
+            expected_end_d = last_act.get(iid, last_bar_d)
+            m_info = by_id.get(iid)
+            m_inactive = bool(m_info and m_info[8] is False)
+            # Check if bars stopped while still in universe OR instrument exited before end of window with zero post-exit bars
+            stopped_prematurely = last_bar_d < expected_end_d or (last_bar_d < global_last_day and last_bar_d <= expected_end_d)
+            ca_list = ca_by_iid.get(iid, [])
+            if stopped_prematurely or ca_list:
+                term_match = next(
+                    (
+                        c
+                        for c in ca_list
+                        if c["ex_date"] >= last_bar_d
+                        and c["supported"]
+                        and c["cash_per_old"] is not None
+                        and np.isfinite(float(c["cash_per_old"]))
+                        and float(c["cash_per_old"]) >= 0.0
+                    ),
+                    None,
+                )
+                if term_match is not None:
+                    delist_recovery_by_row[(iid, last_bar_d)] = (
+                        float(term_match["cash_per_old"]),
+                        f"delisted_terminal_recovery_{term_match['action_type'].lower()}",
+                    )
+                elif stopped_prematurely or ca_list:
+                    pit_verified = False
+                    unresolved_delistings.append({
+                        "instrument_id": iid,
+                        "last_bar_date": last_bar_d,
+                        "expected_active_until": expected_end_d,
+                        "reason": "unresolved_delisting_or_suspension_price",
+                    })
+
+        if unresolved_delistings:
+            surv_warnings.append(
+                f"UNRESOLVED DELISTING/SUSPENSION PRICES ({len(unresolved_delistings)}): "
+                + ", ".join(f"{u['instrument_id']}@{u['last_bar_date']}" for u in unresolved_delistings[:5])
+            )
+
+        in_u_list: list[bool] = []
+        elig_r_list: list[str] = []
+        delist_rec_list: list[float] = []
+        for iid_v, day_v in zip(raw_df["instrument_id"].astype(str), raw_df["_bar_day"]):
+            rec_info = delist_recovery_by_row.get((iid_v, day_v))
+            if rec_info is not None:
+                has_delisting_recovery = True
+                delist_rec_list.append(rec_info[0])
+                in_u_list.append(iid_v in daily_members.get(day_v, set()))
+                elig_r_list.append(rec_info[1])
+                continue
+            delist_rec_list.append(np.nan)
+            is_mem = iid_v in daily_members.get(day_v, set())
+            in_u_list.append(is_mem)
+            if is_mem:
+                elig_r_list.append("pit_member")
+            elif day_v < first_act.get(iid_v, "9999-12-31"):
+                elig_r_list.append("pre_entry")
+            elif day_v > last_act.get(iid_v, "0000-01-01"):
+                elig_r_list.append("removed_after_exit")
+            else:
+                elig_r_list.append("non_member")
+
+        raw_df["in_universe"] = in_u_list
+        raw_df["eligibility_reason"] = elig_r_list
+        if has_delisting_recovery:
+            raw_df["delisting_recovery"] = delist_rec_list
+        if not allow_pre_entry_warmup:
+            raw_df = raw_df[raw_df["eligibility_reason"] != "pre_entry"].copy()
+        if raw_df.empty or int(raw_df["in_universe"].sum()) == 0:
+            raise ValueError("MISSING_COVERAGE: Zero in-universe observations remain after membership masking.")
+    else:
+        raw_df["in_universe"] = True
+        raw_df["eligibility_reason"] = "current_basket_exploratory" if exploratory_only else "direct_scope"
+
+    raw_df = raw_df.drop(columns=["_bar_day"], errors="ignore")
+
     counts = raw_df.groupby("symbol").size().to_dict()
     req_min = max(min_bars_per_symbol, warmup_bars if warmup_bars > 0 else 1)
     eligible_syms = sorted(s for s, c in counts.items() if int(c) >= min_bars_per_symbol)
@@ -1118,7 +1317,7 @@ def assemble_scope_dataset(
     missing_from_store = [{"symbol": s, "bars": 0, "reason": f"no {timeframe} bars ingested"} for s in target_syms if s not in counts]
     below_warmup = [s for s in eligible_syms if int(counts[s]) < req_min]
     if below_warmup and warmup_bars > 0:
-        warnings.append(f"{len(below_warmup)} eligible symbols have < warmup ({warmup_bars} bars) and may emit leading NaNs.")
+        warmup_warnings.append(f"{len(below_warmup)} eligible symbols have < warmup ({warmup_bars} bars) and may emit leading NaNs.")
 
     filt_df = raw_df[raw_df["symbol"].isin(eligible_syms)].copy()
     if filt_df.empty:
@@ -1136,9 +1335,43 @@ def assemble_scope_dataset(
 
     label_scope = universe_id or (",".join(sectors) if sectors else None) or (",".join(industries) if industries else None) or (target_syms[0] if len(target_syms) == 1 else scope_type)
     ds_name = f"Market · {sc} ({label_scope}) · {timeframe} · {min_d}..{max_d}"
-    mapping = {k: k for k in ("timestamp", "symbol", "instrument_id", "open", "high", "low", "close", "volume", "available_at")}
+    mapping = {
+        k: k
+        for k in (
+            "timestamp",
+            "symbol",
+            "instrument_id",
+            "open",
+            "high",
+            "low",
+            "close",
+            "volume",
+            "available_at",
+            "in_universe",
+            "eligibility_reason",
+        )
+    }
     if "oi" in filt_df.columns and filt_df["oi"].notna().any():
         mapping["oi"] = "oi"
+    if has_delisting_recovery and "delisting_recovery" in filt_df.columns:
+        mapping["delisting_recovery"] = "delisting_recovery"
+
+    surv_warn_str = " | ".join(dict.fromkeys(w for w in surv_warnings if w)) if surv_warnings else None
+    quality_overrides: dict[str, Any] = {
+        "scope_type": sc,
+        "membership_policy": effective_policy,
+        "membership_revision": mem_rev,
+        "pit_verified": pit_verified,
+        "coverage_status": coverage_status,
+        "exploratory_only": exploratory_only,
+        "allow_pre_entry_warmup": allow_pre_entry_warmup,
+        "missing_departing_members": missing_departing_members,
+        "unresolved_delistings": unresolved_delistings,
+        "partial_roster_dates": partial_roster_dates,
+        "warmup_warnings": warmup_warnings,
+    }
+    if surv_warn_str:
+        quality_overrides["survivorship_warning"] = surv_warn_str
 
     meta = data.snapshot(
         filt_df,
@@ -1150,31 +1383,39 @@ def assemble_scope_dataset(
         segment=sc,
         frequency=timeframe,
         deduplicate_identical=True,
+        scope_identity={
+            "scope_type": sc,
+            "universe_policy": effective_policy,
+            "membership_revision": mem_rev,
+            "allow_pre_entry_warmup": allow_pre_entry_warmup,
+        },
+        quality_overrides=quality_overrides,
     )
-    # Persist survivorship warning inside dataset quality metadata so UI & IC gates always see it
-    if warnings:
-        with connect(target_root) as db:
-            cur_meta = json.loads(db.execute("SELECT meta FROM datasets WHERE id=?", [meta["id"]]).fetchone()[0])
-            cur_meta.setdefault("quality", {})["survivorship_warning"] = " | ".join(warnings)
-            cur_meta["quality"]["scope_type"] = sc
-            db.execute("UPDATE datasets SET meta=? WHERE id=?", [json.dumps(cur_meta), meta["id"]])
-        meta = cur_meta
 
     est_mb = round(float(filt_df.memory_usage(deep=True).sum()) / (1024 * 1024), 2)
+    all_warnings = list(dict.fromkeys(surv_warnings + warmup_warnings))
     return {
         "dataset": meta,
         "scope_type": sc,
         "timeframe": timeframe,
+        "membership_policy": effective_policy,
+        "membership_revision": mem_rev,
+        "pit_verified": pit_verified,
+        "exploratory_only": exploratory_only,
         "selected_instrument_count": len(target_syms),
         "eligible_instrument_count": len(eligible_syms),
         "excluded_instruments": excluded_short + missing_from_store,
+        "missing_departing_members": missing_departing_members,
+        "unresolved_delistings": unresolved_delistings,
         "available_date_range": [min_d, max_d],
         "common_date_count": len(common_dates),
         "common_date_range": [min(common_dates), max(common_dates)] if common_dates else [],
         "warmup_bars_requested": warmup_bars,
         "estimated_rows": len(filt_df),
         "estimated_memory_mb": est_mb,
-        "warnings": warnings,
+        "warnings": all_warnings,
+        "survivorship_warnings": surv_warnings,
+        "warmup_warnings": warmup_warnings,
     }
 
 
@@ -1194,10 +1435,46 @@ def get_market_summary(*, root: Path | None = None) -> dict[str, Any]:
         ).fetchall()
         quarantine_cnt = int(db.execute("SELECT count(*) FROM data_quarantine").fetchone()[0])
         recon_rows = db.execute("SELECT status, count(*) FROM data_reconciliation_log GROUP BY status").fetchall()
-        macro_cnt = int(db.execute("SELECT count(DISTINCT series_id) FROM macro_series").fetchone()[0])
-        fii_cnt = int(db.execute("SELECT count(*) FROM fii_dii_flows").fetchone()[0])
+        macro_cnt = int(
+            db.execute(
+                """
+                SELECT count(DISTINCT series_id) FROM (
+                    SELECT series_id FROM macro_series
+                    UNION ALL
+                    SELECT series_id FROM macro_observations WHERE quality_disposition != 'QUARANTINED'
+                )
+                """
+            ).fetchone()[0]
+        )
+        fii_cash_daily_cnt = int(
+            db.execute(
+                """
+                SELECT count(DISTINCT session_date) FROM fii_dii_cash_flows
+                WHERE frequency = 'daily' AND quality_disposition NOT IN ('REFERENCE_ONLY', 'QUARANTINED')
+                  AND net_cr IS NOT NULL AND available_at IS NOT NULL AND available_at != ''
+                  AND release_evidence != 'unverified_release_time'
+                """
+            ).fetchone()[0]
+        )
+        fii_legacy_cash_cnt = int(
+            db.execute(
+                """
+                SELECT count(DISTINCT date) FROM fii_dii_flows
+                WHERE coalesce(source, '') NOT IN ('', 'nse_fao_participant_oi')
+                  AND fii_net_cr IS NOT NULL AND available_at IS NOT NULL AND available_at != ''
+                """
+            ).fetchone()[0]
+        )
+        fii_cnt = fii_cash_daily_cnt + fii_legacy_cash_cnt
+        fii_monthly_cnt = int(
+            db.execute("SELECT count(DISTINCT session_date) FROM fii_dii_cash_flows WHERE frequency = 'monthly'").fetchone()[0]
+        )
+        part_oi_cnt = int(
+            db.execute("SELECT count(DISTINCT session_date) FROM fno_participant_positions").fetchone()[0]
+        )
         fno_cnt = int(db.execute("SELECT count(*) FROM fno_bhav_oi").fetchone()[0])
         deliv_cnt = int(db.execute("SELECT count(*) FROM delivery_daily").fetchone()[0])
+        idx_val_cnt = int(db.execute("SELECT count(*) FROM index_valuations").fetchone()[0])
         cals = db.execute(
             "SELECT calendar_id, coverage_start, coverage_end, verification_status, length(sessions_json) FROM calendar_registry ORDER BY coverage_start"
         ).fetchall()
@@ -1222,8 +1499,12 @@ def get_market_summary(*, root: Path | None = None) -> dict[str, Any]:
         "auxiliary_counts": {
             "macro_series": macro_cnt,
             "fii_dii_days": fii_cnt,
+            "fii_dii_cash_days": fii_cnt,
+            "fii_dii_monthly_months": fii_monthly_cnt,
+            "participant_oi_days": part_oi_cnt,
             "fno_bhav_rows": fno_cnt,
             "delivery_rows": deliv_cnt,
+            "index_valuation_rows": idx_val_cnt,
         },
         "calendars_registered": [
             {"calendar_id": c[0], "start": c[1], "end": c[2], "status": c[3]}

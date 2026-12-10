@@ -12,10 +12,10 @@ from ..signals.registry import get_strategy_plugin
 from .statistics import non_annualized_sharpe
 
 
-def _max_dd_and_recovery(rets: np.ndarray) -> tuple[float, int, float]:
-    eq = np.cumprod(1.0 + rets)
-    peak = np.maximum.accumulate(eq)
-    dd = 1.0 - eq / peak
+def _drawdown_from_equity(equity: np.ndarray, initial: float) -> tuple[float, int]:
+    # The account can be underwater immediately after its first observation.
+    peak = np.maximum.accumulate(np.r_[initial, equity])[1:]
+    dd = 1.0 - equity / peak
     max_dd = float(np.max(dd)) if len(dd) else 0.0
     cur_rec = 0
     max_rec = 0
@@ -25,7 +25,7 @@ def _max_dd_and_recovery(rets: np.ndarray) -> tuple[float, int, float]:
             max_rec = max(max_rec, cur_rec)
         else:
             cur_rec = 0
-    return max_dd, max_rec, float(eq[-1] - 1.0) if len(eq) else 0.0
+    return max_dd, max_rec
 
 
 def run_monte_carlo(
@@ -65,21 +65,24 @@ def run_monte_carlo(
                 idx = int(rng.integers(0, n))
             else:
                 idx = (idx + 1) % n
-        mdd, rec, tot = _max_dd_and_recovery(sim)
+        equity = np.cumprod(1.0 + sim)
+        mdd, rec = _drawdown_from_equity(equity, 1.0)
         boot_mdds.append(mdd)
         boot_recs.append(rec)
-        boot_rets.append(tot)
+        boot_rets.append(float(equity[-1] - 1.0))
 
     ruin_prob_boot = float(np.mean(np.array(boot_mdds) >= ruin_drawdown_threshold))
 
     # 2. Trade P&L Reshuffle
     trade_summary: dict[str, Any] | None = None
     if trade_pnls and len(trade_pnls) >= 3:
-        t_arr = np.asarray(trade_pnls, dtype=float) / max(capital, 1.0)
+        if not math.isfinite(capital) or capital <= 0:
+            raise ValueError("Trade reshuffling requires positive finite initial capital")
+        t_arr = np.asarray(trade_pnls, dtype=float)
         t_mdds: list[float] = []
         for _ in range(n_sims):
             shuf = rng.permutation(t_arr)
-            mdd_t, _, _ = _max_dd_and_recovery(shuf)
+            mdd_t, _ = _drawdown_from_equity(capital + np.cumsum(shuf), capital)
             t_mdds.append(mdd_t)
         trade_summary = {
             "n_trades": len(trade_pnls),

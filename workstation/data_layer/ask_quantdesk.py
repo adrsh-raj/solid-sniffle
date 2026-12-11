@@ -55,7 +55,7 @@ _ASK_HMAC_KEY = secrets.token_bytes(32)
 _UNSUPPORTED_INSTRUMENT_RE = re.compile(
     r"\b(bank\s*nifty|nifty\s*bank|banknifty|fin\s*nifty|finnifty|midcap|smallcap|sensex|"
     r"nifty\s*500|nifty\s*100|nifty\s*200|nifty\s*it|nifty\s*pharma|nifty\s*auto|"
-    r"nifty\s*fmcg|nifty\s*metal|nifty\s*realty|nifty\s*energy|reliance|tcs|hdfc|infy|icici)\b",
+    r"nifty\s*fmcg|nifty\s*metal|nifty\s*realty|nifty\s*energy)\b",
     re.IGNORECASE,
 )
 _UNSUPPORTED_HORIZON_RE = re.compile(
@@ -154,23 +154,31 @@ def describe_date_relation(obs_date: str | None, as_of_dt: datetime) -> dict[str
     }
 
 
-def classify_ask_question(question: str) -> dict[str, Any]:
-    """Deterministic intent router separating supported tools cleanly from unsupported or ambiguous queries."""
+def classify_ask_question(question: str, *, root: Path | None = None) -> dict[str, Any]:
+    """Deterministic intent router separating supported research capabilities cleanly from unsupported or ambiguous queries."""
     q = str(question or "").strip()
     if not q:
         raise ValueError("Question cannot be empty.")
 
-    def _unsupported(reason: str) -> dict[str, Any]:
+    from .company_research import get_supported_research_capabilities
+
+    caps = get_supported_research_capabilities(root=root)
+    dynamic_examples = [c["example_question"] for c in caps if c.get("example_question")] or list(SUPPORTED_EXAMPLE_QUESTIONS)
+    cap_titles = "; ".join(c["title"] for c in caps)
+
+    def _unsupported(reason: str, *, explicit_block: bool = True) -> dict[str, Any]:
         return {
             "intent": "unsupported",
+            "explicit_block": explicit_block,
             "reason": reason,
             "normalized_question": q,
-            "supported_examples": list(SUPPORTED_EXAMPLE_QUESTIONS),
+            "supported_examples": dynamic_examples,
+            "supported_capabilities": caps,
         }
 
     if _UNSUPPORTED_INSTRUMENT_RE.search(q):
         return _unsupported(
-            "Only daily FII/FPI cash-flow coverage and Nifty 50 Index next-session decline after FII net selling are supported; other indices or single stocks are outside scope."
+            "Other equity indices (such as Bank Nifty, Sensex, or sectoral/midcap indices) are outside supported tools. Choose one of the supported capabilities below."
         )
     if _UNSUPPORTED_FLOW_SCOPE_RE.search(q):
         return _unsupported(
@@ -196,38 +204,45 @@ def classify_ask_question(question: str) -> dict[str, Any]:
     if has_fii and has_selling and has_nifty and (has_decline or has_next):
         return {
             "intent": "nifty_decline_after_fii_selling",
+            "explicit_block": False,
             "reason": "Matched FII net selling + Nifty 50 next-session decline event study.",
             "normalized_question": q,
-            "supported_examples": list(SUPPORTED_EXAMPLE_QUESTIONS),
+            "supported_examples": dynamic_examples,
+            "supported_capabilities": caps,
         }
 
     # Tool A: Daily FII cash-flow coverage (never match bare "FII" without coverage/history cues)
     if has_fii and has_coverage and not has_nifty and not has_selling:
         return {
             "intent": "daily_fii_coverage",
+            "explicit_block": False,
             "reason": "Matched verified daily FII/FPI cash-flow coverage lookup.",
             "normalized_question": q,
-            "supported_examples": list(SUPPORTED_EXAMPLE_QUESTIONS),
+            "supported_examples": dynamic_examples,
+            "supported_capabilities": caps,
         }
 
-    # Research Explorer: multi-series commodities / FX / macro / filing / cross-asset questions
+    # Research Explorer: multi-series commodities / FX / macro / cross-asset questions
     from .research_explorer import is_research_explorer_question
 
     if is_research_explorer_question(q):
         return {
             "intent": "research_explorer",
+            "explicit_block": False,
             "reason": "Matched multi-series Research Explorer workflow.",
             "normalized_question": q,
-            "supported_examples": list(SUPPORTED_EXAMPLE_QUESTIONS),
+            "supported_examples": dynamic_examples,
+            "supported_capabilities": caps,
         }
 
     if has_fii and not has_coverage and not (has_nifty and has_selling):
         return _unsupported(
-            "Mentioning FII alone is ambiguous. Choose whether you want verified daily FII coverage history or the Nifty 50 next-session decline study after FII selling."
+            "Mentioning FII alone is ambiguous. Choose verified daily FII coverage, the Nifty 50 next-session decline study, or a cross-asset FPI relationship query."
         )
 
     return _unsupported(
-        "This question is outside the two verified Ask QuantDesk research tools. Choose one of the supported questions below."
+        f"No exact local series or company match found for \"{q}\". Supported workspace capabilities: {cap_titles}. You can also click Search online beside the box.",
+        explicit_block=False,
     )
 
 
@@ -1050,51 +1065,86 @@ def ask_quantdesk(
     lag_days: int = 0,
     alignment: str = "same_calendar_date",
     use_qwen_planner: bool = False,
+    instrument_id: str | None = None,
+    include_filing: bool = False,
     db: duckdb.DuckDBPyConnection | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
-    """Route read-only user question to Tool A, Tool B, or Research Explorer, bind evidence ID, and cache snapshot."""
-    route = classify_ask_question(question)
+    """Route read-only user question to Tool A, Tool B, Research Explorer, or Company Lookup, bind evidence ID, and cache snapshot."""
+    from .company_research import build_company_ask_response, get_supported_research_capabilities
+
+    route = classify_ask_question(question, root=root)
     intent = route["intent"]
     now_ist = datetime.now(IST).isoformat(timespec="seconds")
 
-    if intent == "daily_fii_coverage":
-        payload = run_daily_fii_coverage_tool(route["normalized_question"], db=db, root=root)
-    elif intent == "nifty_decline_after_fii_selling":
-        payload = run_fii_selling_nifty_decline_tool(route["normalized_question"], db=db, root=root)
-    elif intent == "research_explorer":
-        from .research_explorer import explore_research_question
-
-        payload = explore_research_question(
+    if instrument_id:
+        cmp_payload = build_company_ask_response(
             route["normalized_question"],
-            variant_overrides=variant_overrides,
-            lag_days=lag_days,
-            alignment=alignment,
-            use_qwen_planner=use_qwen_planner,
+            instrument_id=instrument_id,
+            include_filing=include_filing,
             db=db,
             root=root,
         )
-    else:
-        payload = {
-            "intent": "unsupported",
-            "status": "unsupported",
-            "question": route["normalized_question"],
-            "answer": route["reason"],
-            "result": None,
-            "source_metadata": {"supported_tools": ["daily_fii_coverage", "nifty_decline_after_fii_selling"]},
-            "queried_at_ist": now_ist,
-            "last_successful_sync_ist": None,
-            "date_context": describe_date_relation(None, datetime.now(IST)),
-            "calculation": None,
-            "limitations": [route["reason"]],
-            "supported_examples": list(SUPPORTED_EXAMPLE_QUESTIONS),
-            "database_summary": route["reason"],
-        }
+        if cmp_payload is not None:
+            payload = cmp_payload
+        else:
+            intent = "unsupported"
+
+    if not instrument_id or "payload" not in locals():
+        if intent == "daily_fii_coverage":
+            payload = run_daily_fii_coverage_tool(route["normalized_question"], db=db, root=root)
+        elif intent == "nifty_decline_after_fii_selling":
+            payload = run_fii_selling_nifty_decline_tool(route["normalized_question"], db=db, root=root)
+        elif intent == "research_explorer":
+            from .research_explorer import explore_research_question
+
+            payload = explore_research_question(
+                route["normalized_question"],
+                variant_overrides=variant_overrides,
+                lag_days=lag_days,
+                alignment=alignment,
+                use_qwen_planner=use_qwen_planner,
+                db=db,
+                root=root,
+            )
+        else:
+            cmp_payload = None
+            if not route.get("explicit_block"):
+                cmp_payload = build_company_ask_response(
+                    route["normalized_question"],
+                    include_filing=include_filing,
+                    db=db,
+                    root=root,
+                )
+            if cmp_payload is not None:
+                payload = cmp_payload
+            else:
+                caps = route.get("supported_capabilities") or get_supported_research_capabilities(db=db, root=root)
+                payload = {
+                    "intent": "unsupported",
+                    "status": "unsupported",
+                    "question": route["normalized_question"],
+                    "answer": route["reason"],
+                    "result": None,
+                    "source_metadata": {"supported_tools": [c["id"] for c in caps]},
+                    "queried_at_ist": now_ist,
+                    "last_successful_sync_ist": None,
+                    "date_context": describe_date_relation(None, datetime.now(IST)),
+                    "calculation": None,
+                    "limitations": [route["reason"]],
+                    "supported_capabilities": caps,
+                    "supported_examples": route.get("supported_examples") or list(SUPPORTED_EXAMPLE_QUESTIONS),
+                    "database_summary": route["reason"],
+                }
 
     body_for_hash = {
         "intent": payload.get("intent"),
         "status": payload.get("status"),
-        "result": payload.get("result") if payload.get("result") is not None else payload.get("target_analyses"),
+        "result": (
+            payload.get("result")
+            if payload.get("result") is not None
+            else (payload.get("price_history") if payload.get("intent") == "company_research" else payload.get("target_analyses"))
+        ),
         "queried_at_ist": payload.get("queried_at_ist"),
     }
     ev_sha = _compute_result_digest(body_for_hash)
@@ -1292,7 +1342,7 @@ def explain_ask_result_with_qwen(
     t0 = time.monotonic()
 
     # For missing/insufficient data or unsupported queries, emit factual database limitation directly.
-    if status != "ok" or intent not in ("daily_fii_coverage", "nifty_decline_after_fii_selling", "research_explorer"):
+    if status != "ok" or intent not in ("daily_fii_coverage", "nifty_decline_after_fii_selling", "research_explorer", "company_research"):
         return {
             "result_id": rid,
             "status": "database_summary",
@@ -1319,7 +1369,23 @@ def explain_ask_result_with_qwen(
     eff_timeout = float(timeout_sec if timeout_sec is not None else os.environ.get("QUANTDESK_OLLAMA_TIMEOUT", "25.0"))
 
     res = ask_result.get("result") or {}
-    if intent == "daily_fii_coverage":
+    if intent == "company_research":
+        sel = ask_result.get("selected_instrument") or {}
+        ph = ask_result.get("price_history") or {}
+        fil = (ask_result.get("latest_filing") or {}).get("primary_filing") or {}
+        evidence = {
+            "symbol": sel.get("symbol"),
+            "company_name": sel.get("company_name"),
+            "segment": sel.get("segment"),
+            "last_available_date": ph.get("last_available_date"),
+            "last_close_inr": ph.get("last_close"),
+            "change_1d_pct": ph.get("change_1d_pct"),
+            "total_bars": ph.get("total_bars"),
+            "latest_filing_title": fil.get("filing_type"),
+            "latest_filing_date": fil.get("filing_date"),
+            "queried_at_ist": ask_result.get("queried_at_ist"),
+        }
+    elif intent == "daily_fii_coverage":
         evidence = {
             "distinct_dates_count": res.get("distinct_dates_count"),
             "latest_trading_date": res.get("latest_trading_date"),

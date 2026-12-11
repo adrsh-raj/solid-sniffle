@@ -4,6 +4,7 @@ import { create } from "zustand";
 import "./style.css";
 import { api, downloadText, fmtInr, fmtNum, Row } from "./api";
 import { EChartBox } from "./components/EChartBox";
+import { ResearchWorkspace } from "./components/ResearchWorkspace";
 import { VirtualGrid } from "./components/VirtualGrid";
 import { CsvImporter, Dataset, UpstoxFeed } from "./components/DataFeeds";
 import {
@@ -61,6 +62,7 @@ const TABS = [
   { id: "compare", key: "F6", label: "F6 Compare & Combine" },
   { id: "ic", key: "F7", label: "F7 IC Governance" },
   { id: "data", key: "F8", label: "F8 Data & Calendars" },
+  { id: "research", key: "F9", label: "Research" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -137,6 +139,8 @@ function TerminalApp() {
   const [focusBar, setFocusBar] = useState<number | null>(null);
   const [bottomTab, setBottomTab] = useState<"blotter" | "jobs" | "risk" | "trials" | "journal" | "workspaces">("blotter");
   const [maximizeCenter, setMaximizeCenter] = useState(false);
+  const [researchShowSidebars, setResearchShowSidebars] = useState(false);
+  const [researchShowBlotter, setResearchShowBlotter] = useState(false);
   const [leftW, setLeftW] = useState(275);
   const [rightW, setRightW] = useState(265);
   const [bottomH, setBottomH] = useState(225);
@@ -261,6 +265,10 @@ function TerminalApp() {
       const fTab = TABS.find((t) => t.key === e.key);
       if (fTab) {
         e.preventDefault();
+        if (fTab.id === "research") {
+          setResearchShowSidebars(false);
+          setResearchShowBlotter(false);
+        }
         setActiveTab(fTab.id);
       }
     }
@@ -791,6 +799,8 @@ function TerminalApp() {
     [cmdText],
   );
   const indexScopeSelected = ["NIFTY_50", "NIFTY_100", "NIFTY_200", "NIFTY_500"].includes(scopeType);
+  const showSidebars = !maximizeCenter && (activeTab !== "research" || researchShowSidebars);
+  const showBottomConsole = activeTab !== "research" || researchShowBlotter;
 
   return (
     <div className="terminal-root">
@@ -907,7 +917,14 @@ function TerminalApp() {
             type="button"
             aria-selected={activeTab === t.id}
             aria-pressed={activeTab === t.id}
-            onClick={() => { setErrorMsg(""); setActiveTab(t.id); }}
+            onClick={() => {
+              setErrorMsg("");
+              if (t.id === "research") {
+                setResearchShowSidebars(false);
+                setResearchShowBlotter(false);
+              }
+              setActiveTab(t.id);
+            }}
           >
             {t.label}
           </button>
@@ -925,7 +942,7 @@ function TerminalApp() {
 
       {/* Main Dockable / Resizable 3-Pane + Bottom Console Terminal Grid */}
       <div className="workspace-grid">
-        {!maximizeCenter && (
+        {showSidebars && (
           <>
             <aside className="pane-left" style={{ width: leftW }}>
               <h2>1. Dataset & Feeds</h2>
@@ -1397,12 +1414,18 @@ function TerminalApp() {
             {activeTab === "data" && (
               <DataRegistryPanel activeDataset={activeDs} onError={setErrorMsg} />
             )}
+
+            {activeTab === "research" && (
+              <ResearchWorkspace onError={setErrorMsg} />
+            )}
           </div>
 
-          <div className="splitter-h" onMouseDown={(e) => startDrag("bottom", e.clientY, bottomH)} />
+          {showBottomConsole ? (
+            <>
+              <div className="splitter-h" onMouseDown={(e) => startDrag("bottom", e.clientY, bottomH)} />
 
-          {/* Bottom Console Drawer */}
-          <div className="bottom-console" style={{ height: bottomH }}>
+              {/* Bottom Console Drawer */}
+              <div className="bottom-console" style={{ height: bottomH }}>
             <div className="row-between" style={{ marginBottom: 6 }}>
               <div className="row-gap">
                 {[
@@ -1535,10 +1558,40 @@ function TerminalApp() {
                 />
               </div>
             )}
-          </div>
+              </div>
+            </>
+          ) : (
+            <div
+              className="badge-bar"
+              style={{ borderTop: "1px solid #1e293b", justifyContent: "space-between", padding: "4px 12px" }}
+              data-testid="research-collapsed-bars-strip"
+            >
+              <small style={{ color: "#94a3b8" }}>
+                Research focus mode: Strategy sidebar, Execution parameters &amp; Trade blotter collapsed cleanly.
+              </small>
+              <div className="row-gap">
+                <button
+                  type="button"
+                  className="btn-xs"
+                  data-testid="research-toggle-sidebars-btn"
+                  onClick={() => setResearchShowSidebars((v) => !v)}
+                >
+                  {researchShowSidebars ? "Hide Sidebars" : "Show Strategy & Params"}
+                </button>
+                <button
+                  type="button"
+                  className="btn-xs"
+                  data-testid="research-toggle-blotter-btn"
+                  onClick={() => setResearchShowBlotter((v) => !v)}
+                >
+                  {researchShowBlotter ? "Hide Blotter Drawer" : "Show Blotter Drawer"}
+                </button>
+              </div>
+            </div>
+          )}
         </section>
 
-        {!maximizeCenter && (
+        {showSidebars && (
           <>
             <div className="splitter-v" onMouseDown={(e) => startDrag("right", e.clientX, rightW)} />
             <aside className="pane-right" style={{ width: rightW }}>

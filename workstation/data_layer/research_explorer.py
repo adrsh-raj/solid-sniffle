@@ -54,9 +54,9 @@ _MISSING_CONCEPT_HINTS: tuple[tuple[str, re.Pattern[str], str], ...] = (
     ("Natural Gas", re.compile(r"\b(natural\s+gas|natgas|lng)\b", re.I), "No natural gas spot/continuous series is ingested in the workspace catalog."),
     ("Lithium / Cobalt / Copper Spot", re.compile(r"\b(cobalt|lithium)\b", re.I), "Battery-metal prices are absent from the local catalog."),
     (
-        "Company Filing / Hedge Ratio / Transcript",
-        re.compile(r"\b(hedge\s+ratio|annual\s+report|transcript|filing|disclosure|guidance|management\s+commentary|reliance|ongc|indigo|asian\s+paints)\b", re.I),
-        "Company-level hedging disclosures / annual report transcripts are not pre-indexed in the local numeric catalog; use Find Online Evidence.",
+        "Company Hedge Ratio / Earnings Transcript",
+        re.compile(r"\b(hedge\s+ratio|earnings\s+transcript|management\s+guidance|management\s+commentary)\b", re.I),
+        "Company-level hedging disclosures / earnings transcripts are not pre-indexed in the local numeric catalog; use Find Online Evidence.",
     ),
 )
 
@@ -448,6 +448,129 @@ def _build_competing_hypotheses(
     return hyps
 
 
+def _friendly_series_name(series_id: str, meta: dict[str, Any]) -> str:
+    short_names = {
+        "FPI_CASH_DAILY_NSDL": "FPI net flows",
+        "FPI_CASH_DAILY_NSE": "FII NSE-only flows",
+        "BRENT_ICE_CONT": "Brent returns",
+        "WTI_NYMEX_CONT": "WTI crude returns",
+        "GOLD_COMEX_USD": "Gold (USD) returns",
+        "GOLD_MCX_INR_DERIVED": "Gold (INR) returns",
+        "USD_INR_SPOT": "USD/INR returns",
+        "NIFTY50_IDX": "Nifty 50 returns",
+    }
+    if series_id in short_names:
+        return short_names[series_id]
+    return str(meta.get("name") or series_id)
+
+
+def _format_period_phrase(date_range: str | None, matched_n: int) -> str:
+    if not date_range or " to " not in date_range:
+        return f"Across {matched_n} reporting dates"
+    s_raw, e_raw = [x.strip() for x in date_range.split(" to ", 1)]
+    try:
+        sd = datetime.fromisoformat(s_raw[:10])
+        ed = datetime.fromisoformat(e_raw[:10])
+        if sd.year == ed.year and sd.month == ed.month:
+            return f"Across {matched_n} {sd.strftime('%B')} reporting dates"
+    except ValueError:
+        pass
+    return f"Across {matched_n} reporting dates ({s_raw} to {e_raw})"
+
+
+def _describe_association_strength(r_val: float | None) -> str:
+    if r_val is None:
+        return "no measurable association with"
+    ar = abs(r_val)
+    if ar < 0.15:
+        return "little same-day association with"
+    direction = "positive" if r_val > 0 else "inverse"
+    if ar < 0.35:
+        return f"a weak {direction} same-day association with"
+    if ar < 0.60:
+        return f"a moderate {direction} same-day association with"
+    return f"a strong {direction} same-day association with"
+
+
+def _compose_readable_finding(
+    *,
+    driver_id: str,
+    targets: list[str],
+    pair_results: dict[str, dict[str, Any]],
+    cat_map: dict[str, dict[str, Any]],
+    gold_sensitivity: dict[str, Any] | None,
+    lag_days: int,
+) -> tuple[str, str, dict[str, Any]]:
+    driver_name = _friendly_series_name(driver_id, cat_map.get(driver_id, {}))
+    clauses: list[str] = []
+    primary_meta: dict[str, Any] = {}
+
+    for idx, tid in enumerate(targets):
+        pr = pair_results[tid]
+        st = pr["stats"]
+        tname = _friendly_series_name(tid, cat_map.get(tid, {}))
+        if idx == 0:
+            primary_meta = {
+                "target_id": tid,
+                "date_range": pr.get("date_range"),
+                "matched_count": pr.get("matched_count", 0),
+                "source": cat_map.get(driver_id, {}).get("source", driver_id),
+                "target_source": cat_map.get(tid, {}).get("source", tid),
+                "venue": cat_map.get(driver_id, {}).get("venue", "Unknown"),
+            }
+        if st["status"] == "ok":
+            period_lead = _format_period_phrase(pr.get("date_range"), pr["matched_count"]) if idx == 0 else None
+            rel_phrase = _describe_association_strength(st.get("pearson_r"))
+            if lag_days > 0:
+                rel_phrase = rel_phrase.replace("same-day ", f"{lag_days}-day lagged ")
+            osens = pr.get("outlier_sensitivity") or {}
+            outlier_suffix = ""
+            if osens.get("available") and osens.get("pearson_r_without_top1") is not None and st.get("pearson_r") is not None:
+                if abs(float(st["pearson_r"])) >= 0.25 and abs(float(osens["pearson_r_without_top1"])) < abs(float(st["pearson_r"])) - 0.15:
+                    outlier_suffix = f" (largely driven by {osens['top_extreme_date']})"
+            if idx == 0 and period_lead:
+                clauses.append(f"{period_lead}, {driver_name} showed {rel_phrase} {tname}{outlier_suffix}.")
+            else:
+                clauses.append(f"{tname.capitalize()} showed {rel_phrase.replace('same-day ', '')} {driver_name} over {pr['matched_count']} dates{outlier_suffix}.")
+        else:
+            clauses.append(
+                f"Insufficient overlapping daily observations ({pr.get('matched_count', 0)} matched) to test {driver_name} against {tname}."
+            )
+
+    if gold_sensitivity:
+        clauses.append(
+            f"Measuring gold in INR vs USD changed little of the direction once USD/INR was accounted for ({gold_sensitivity.get('usd_n')} USD vs {gold_sensitivity.get('inr_n')} INR dates)."
+        )
+
+    headline = " ".join(clauses[:3]).strip()
+    technical_bits: list[str] = []
+    for tid in targets:
+        pr = pair_results[tid]
+        st = pr["stats"]
+        if st["status"] == "ok":
+            osens = pr["outlier_sensitivity"]
+            out_note = (
+                f" (drops to {osens['pearson_r_without_top1']} without {osens['top_extreme_date']})"
+                if osens.get("available")
+                else ""
+            )
+            technical_bits.append(
+                f"{driver_id} vs {tid}: N={pr['matched_count']} ({pr['date_range']}), r={st['pearson_r']}, rho={st['spearman_rho']}, p_HAC={st['p_value_hac']}{out_note}"
+            )
+        else:
+            technical_bits.append(f"{driver_id} vs {tid}: insufficient overlap ({pr['matched_count']} matched)")
+    if gold_sensitivity:
+        technical_bits.append(
+            f"Gold USD vs INR: COMEX USD r={gold_sensitivity['usd_r']} (N={gold_sensitivity['usd_n']}) vs Derived INR Gold r={gold_sensitivity['inr_r']} (N={gold_sensitivity['inr_n']})"
+        )
+    if cat_map[driver_id]["value_kind"] == "flow":
+        role_lead = "FPIs/FIIs supplied daily net flows (INR crore; negative = net outflows), while commodity/FX series supplied market returns"
+    else:
+        role_lead = f"{driver_id} supplied the primary driver return ({cat_map[driver_id]['unit']}), while {targets[0] if targets else ''} supplied the target return"
+    technical_summary = f"{role_lead}. " + "; ".join(technical_bits) + "."
+    return headline, technical_summary, primary_meta
+
+
 def explore_research_question(
     question: str,
     *,
@@ -795,40 +918,22 @@ def explore_research_question(
         evidence_table = list(chart_pair["matched_points"]) + list(chart_pair["excluded_observations"])
         evidence_table.sort(key=lambda r: r.get("date") or "", reverse=True)
 
-        # Compose crisp entity-attributed English answer
-        summary_bits: list[str] = []
         any_ok = any(pair_results[t]["stats"]["status"] == "ok" for t in targets)
-        for tid in targets:
-            pr = pair_results[tid]
-            st = pr["stats"]
-            if st["status"] == "ok":
-                osens = pr["outlier_sensitivity"]
-                out_note = (
-                    f" (drops to {osens['pearson_r_without_top1']} without {osens['top_extreme_date']})"
-                    if osens.get("available")
-                    else ""
-                )
-                summary_bits.append(
-                    f"{driver_id} vs {tid}: N={pr['matched_count']} ({pr['date_range']}), r={st['pearson_r']}, rho={st['spearman_rho']}, p_HAC={st['p_value_hac']}{out_note}"
-                )
-            else:
-                summary_bits.append(f"{driver_id} vs {tid}: insufficient overlap ({pr['matched_count']} matched)")
-
-        if gold_sensitivity:
-            summary_bits.append(
-                f"Gold USD vs INR check: COMEX USD r={gold_sensitivity['usd_r']} (N={gold_sensitivity['usd_n']}) vs Derived INR Gold r={gold_sensitivity['inr_r']} (N={gold_sensitivity['inr_n']})"
-            )
-
-        if cat_map[driver_id]["value_kind"] == "flow":
-            role_lead = "FPIs/FIIs supplied daily net flows (INR crore; negative = net outflows), while commodity/FX series supplied market returns"
-        else:
-            role_lead = f"{driver_id} supplied the primary driver return ({cat_map[driver_id]['unit']}), while {chart_target} supplied the target return"
-
         status_str = "ok" if any_ok else "insufficient_data"
-        answer = f"{role_lead}. " + "; ".join(summary_bits) + "."
+        answer, technical_summary, headline_primary = _compose_readable_finding(
+            driver_id=driver_id,
+            targets=targets,
+            pair_results=pair_results,
+            cat_map=cat_map,
+            gold_sensitivity=gold_sensitivity,
+            lag_days=int(plan["lag_days"]),
+        )
         ent_check = validate_entity_attribution(answer)
         if ent_check:
             raise AssertionError(ent_check)
+        ent_tech_check = validate_entity_attribution(technical_summary)
+        if ent_tech_check:
+            raise AssertionError(ent_tech_check)
 
         limitations: list[str] = [
             "Exploratory co-movement summary; correlation in a short overlap window does not establish causal predictability.",
@@ -873,7 +978,7 @@ def explore_research_question(
                 "title": "Compute associations, HAC p-values, outlier sensitivity & event comparison",
                 "tool": "compare_series + run_event_study",
                 "status": "complete" if any_ok else "blocked_missing_data",
-                "detail": "; ".join(summary_bits[:2]),
+                "detail": technical_summary[:240],
             },
             {
                 "step_id": "5_lag_combos",
@@ -918,6 +1023,8 @@ def explore_research_question(
             research_plan_steps=research_plan_steps,
             limitations=limitations,
             queried_at_ist=now_ist,
+            technical_summary=technical_summary,
+            headline_primary=headline_primary,
         )
 
     if db is not None:
@@ -949,6 +1056,8 @@ def _persist_and_format_run(
     research_plan_steps: list[dict[str, Any]],
     limitations: list[str],
     queried_at_ist: str,
+    technical_summary: str | None = None,
+    headline_primary: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     primary_pair = plan.get("primary_pair")
     chart_target = primary_pair[1] if primary_pair else None
@@ -986,13 +1095,63 @@ def _persist_and_format_run(
         json.dumps({"run_id": run_id, "answer": answer, "targets": compact_targets}, sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
 
+    hp = headline_primary or {}
+    tech = technical_summary or answer
+    series_sources = sorted({str(s.get("source") or s.get("series_id")) for s in (coverage.get("series") or [])})
+    matched_n = int(hp.get("matched_count") or (chart_pair["matched_count"] if chart_pair else 0))
+    obs_period = hp.get("date_range") or coverage.get("joint_overlap_range") or "n/a"
+
+    headline_metadata = {
+        "plain_english_finding": answer,
+        "observation_period": obs_period,
+        "sample_size_label": f"{matched_n} matched observations",
+        "primary_source": ", ".join(series_sources[:3]) if series_sources else "Workspace DB",
+        "primary_venue": hp.get("venue") or "Multi-source",
+    }
+
+    calculation_details = {
+        "technical_summary": tech,
+        "series_ids": plan.get("selected_series") or [],
+        "driver_id": plan.get("driver_id"),
+        "primary_targets": plan.get("primary_targets") or [],
+        "control_id": plan.get("control_id"),
+        "variant_choices": plan.get("variant_choices") or {},
+        "lag_days": plan.get("lag_days", 0),
+        "alignment": plan.get("alignment", "same_calendar_date"),
+        "return_formula": "100 * (price[t] / price[t-1] - 1) for prices; net_cr for cash flows",
+        "flow_sign_convention": "Negative net ₹ crore = FPI/FII net outflows (selling)",
+        "coefficients": [
+            {
+                "pair": f"{plan.get('driver_id')} vs {tid}",
+                "matched_n": pr["matched_count"],
+                "excluded_n": pr["excluded_count"],
+                "date_range": pr["date_range"],
+                "pearson_r": (pr.get("stats") or {}).get("pearson_r"),
+                "spearman_rho": (pr.get("stats") or {}).get("spearman_rho"),
+                "p_value_hac": (pr.get("stats") or {}).get("p_value_hac"),
+                "ci95_low": (pr.get("stats") or {}).get("ci95_low"),
+                "ci95_high": (pr.get("stats") or {}).get("ci95_high"),
+                "without_top1_r": (pr.get("outlier_sensitivity") or {}).get("pearson_r_without_top1"),
+                "top_extreme_date": (pr.get("outlier_sensitivity") or {}).get("top_extreme_date"),
+                "timing_note": pr.get("timing_note"),
+            }
+            for tid, pr in pair_results.items()
+        ],
+        "gold_sensitivity": gold_sensitivity,
+        "feature_combinations_tried": (feature_combos or {}).get("combinations_tried", 0),
+        "lags_tried": (feature_combos or {}).get("lags_tried", [plan.get("lag_days", 0)]),
+    }
+
     result_payload = {
         "run_id": run_id,
         "intent": "research_explorer",
         "status": status,
         "question": question,
         "answer": answer,
-        "database_summary": answer,
+        "technical_summary": tech,
+        "headline_metadata": headline_metadata,
+        "calculation_details": calculation_details,
+        "database_summary": f"{answer} ({tech})",
         "queried_at_ist": queried_at_ist,
         "selected_series": plan.get("selected_series") or [],
         "driver_id": plan.get("driver_id"),

@@ -189,7 +189,9 @@ class AskQuantDeskTests(unittest.TestCase):
         for q in unsupported_queries:
             routed = ask_mod.classify_ask_question(q)
             self.assertEqual(routed["intent"], "unsupported", q)
-            self.assertEqual(len(routed["supported_examples"]), 2)
+            self.assertGreaterEqual(len(routed["supported_examples"]), 2)
+            self.assertNotIn("two verified ask quantdesk research tools", routed["reason"].lower())
+            self.assertTrue(routed.get("supported_capabilities"))
 
         with TestClient(ws_api.app) as client:
             r_empty = client.post("/api/market/ask", json={"question": "   "})
@@ -200,7 +202,7 @@ class AskQuantDeskTests(unittest.TestCase):
             self.assertEqual(body["intent"], "unsupported")
             self.assertEqual(body["status"], "unsupported")
             self.assertIsNone(body["result"])
-            self.assertEqual(len(body["supported_examples"]), 2)
+            self.assertGreaterEqual(len(body["supported_examples"]), 2)
 
     def test_event_study_three_matched_days_one_decline_one_flat_one_rise(self) -> None:
         with store.connect(self.root) as db:
@@ -543,8 +545,11 @@ class AskQuantDeskTests(unittest.TestCase):
                 browser = pw.chromium.launch(executable_path=BROWSER_PATH, headless=True, args=["--no-sandbox"])
                 page = browser.new_page(viewport={"width": 1440, "height": 1000})
                 page.goto(f"http://127.0.0.1:{port}", wait_until="networkidle")
-                page.get_by_role("tab", name="F8 Data & Calendars").click()
+                page.get_by_role("tab", name="Research").click()
                 page.get_by_test_id("f8-ask-quantdesk-card").wait_for(state="visible", timeout=15000)
+                self.assertEqual(page.locator(".pane-left").count(), 0)
+                self.assertEqual(page.locator(".pane-right").count(), 0)
+                self.assertEqual(page.locator(".bottom-console").count(), 0)
 
                 # Empty input rejected visibly
                 page.get_by_test_id("ask-quantdesk-submit").click()

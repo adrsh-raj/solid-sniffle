@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import contextmanager
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -22,12 +23,18 @@ from fastapi.testclient import TestClient
 
 from workstation import api as ws_api
 from workstation.data_layer import ask_quantdesk as ask_mod
-from workstation.data_layer import learning_loop, market_store, research_explorer, research_statistics, scheduler, web_evidence
+from workstation.data_layer import company_research, learning_loop, market_store, research_explorer, research_statistics, scheduler, web_evidence
 from workstation.data_layer.research_catalog import build_workspace_catalog, get_source_record, inspect_coverage, search_catalog
 from workstation.data_layer.store import connect
 from workstation.scripts.eval_candidate_adapter import evaluate_candidate_file
 
 IST = ZoneInfo("Asia/Kolkata")
+
+
+def _capture_review(page, name):
+    directory = os.environ.get("QUANTDESK_TEST_SCREENSHOTS")
+    if directory:
+        page.screenshot(path=str(Path(directory) / f"{name}.png"))
 
 
 def _free_port() -> int:
@@ -541,6 +548,71 @@ class ResearchExplorerTests(unittest.TestCase):
                 _seed_macro_obs(db, series_id="USDINR", obs_date=d, value=84.1 + idx * 0.1, unit="INR per USD", currency="INR", source="FRED Federal Reserve Board H.10", source_id="fred_DEXINUS")
 
         # Offline mock Ollama endpoint (503 to verify timeout/offline tolerance)
+        with self._browser_page() as (page, port), mock.patch.dict(os.environ, {"QUANTDESK_OLLAMA_URL": "http://127.0.0.1:9", "TAVILY_API_KEY": ""}):
+            page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
+            # Backtest tab preserves visible sidebars and blotter drawer by default
+            self.assertGreater(page.locator(".pane-left").count(), 0)
+            self.assertGreater(page.locator(".pane-right").count(), 0)
+            self.assertGreater(page.locator(".bottom-console").count(), 0)
+
+            # F8 Data & Calendars retains scheduler clock anomaly banner & coverage controls
+            page.get_by_role("tab", name="F8 Data & Calendars").click()
+            page.get_by_test_id("top-clock-anomaly-badge").wait_for(state="visible", timeout=10000)
+            self.assertNotIn("2099", page.get_by_test_id("top-last-sync-finished").inner_text())
+
+            # Research tab gets its own workspace with sidebars & blotter collapsed by default
+            page.get_by_role("tab", name="Research").click()
+            page.get_by_test_id("research-workspace").wait_for(state="visible", timeout=10000)
+            self.assertEqual(page.locator(".pane-left").count(), 0)
+            self.assertEqual(page.locator(".pane-right").count(), 0)
+            self.assertEqual(page.locator(".bottom-console").count(), 0)
+
+            # Click flagship research example -> plain-English headline first, calculation details collapsed
+            page.get_by_test_id("ask-example-flagship-commodities").click()
+            page.get_by_test_id("research-explorer-view").wait_for(state="visible", timeout=15000)
+            headline_txt = page.get_by_test_id("ask-direct-answer").inner_text()
+            self.assertTrue(headline_txt.startswith("Across "), headline_txt)
+            self.assertNotIn("p_HAC=", headline_txt)
+            self.assertEqual(page.locator('[data-testid="ask-calculation-details"][open]').count(), 0)
+            page.locator('[data-testid="ask-calculation-details"] summary').click()
+            self.assertIn("p_HAC", page.get_by_test_id("ask-calculation-details").inner_text())
+
+            # Chart is one click away -> verify relationship graph edge click inspector
+            page.get_by_test_id("research-tab-chart-btn").click()
+            page.get_by_test_id("graph-edge-edge_untested_trade_lag").click()
+            page.get_by_test_id("graph-edge-inspector").wait_for(state="visible", timeout=5000)
+            self.assertIn("UNTESTED", page.get_by_test_id("graph-edge-inspector").inner_text())
+
+            # Sources is one click away -> click evidence row -> source provenance inspector opens
+            page.get_by_test_id("research-tab-sources-btn").click()
+            page.get_by_test_id("evidence-row-2026-10-06").click()
+            page.get_by_test_id("source-record-inspector").wait_for(state="visible", timeout=10000)
+            self.assertIn("nsdl_fpi_daily_archive", page.get_by_test_id("source-record-inspector").inner_text())
+
+            _capture_review(page, "research-sources")
+
+            # Explain with Qwen offline retains completed evidence & shows DATABASE SUMMARY
+            page.get_by_test_id("ask-qwen-explain-btn").click()
+            page.get_by_test_id("ask-fallback-summary").wait_for(state="visible", timeout=15000)
+            self.assertIn("Database summary.", page.get_by_test_id("ask-qwen-box").inner_text())
+
+            # Submit correction & verify pending -> approve -> export workflow
+            page.get_by_test_id("flag-correct-toggle-btn").click()
+            page.get_by_test_id("fb-claim-input").fill("Sample wording ambiguity")
+            page.get_by_test_id("fb-correction-input").fill("FPIs supplied flows; commodities supplied returns")
+            page.get_by_test_id("fb-submit-btn").click()
+            page.get_by_test_id("learning-status-msg").wait_for(state="visible", timeout=10000)
+            self.assertIn("pending_review", page.get_by_test_id("learning-status-msg").inner_text())
+
+            # Independent Search online beside box works with Qwen offline and unmatched query
+            page.get_by_test_id("ask-quantdesk-input").fill("nonexistent local concept xyz")
+            page.get_by_test_id("search-online-btn").click()
+            page.get_by_test_id("tavily-outcome-badge").wait_for(state="visible", timeout=10000)
+            self.assertIn("Missing API key", page.get_by_test_id("tavily-outcome-badge").inner_text())
+
+
+    @contextmanager
+    def _browser_page(self):
         port = _free_port()
         cfg = uvicorn.Config(ws_api.app, host="127.0.0.1", port=port, log_level="warning")
         srv = uvicorn.Server(cfg)
@@ -552,45 +624,162 @@ class ResearchExplorerTests(unittest.TestCase):
             time.sleep(0.1)
 
         try:
-            with mock.patch.dict(os.environ, {"QUANTDESK_OLLAMA_URL": "http://127.0.0.1:9"}):
-                from playwright.sync_api import sync_playwright
-
-                with sync_playwright() as p:
-                    browser = p.chromium.launch(channel="chrome", headless=True)
-                    page = browser.new_page(viewport={"width": 1440, "height": 1100})
-                    page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
-                    page.locator("button:has-text('F8')").first.click()
-                    page.get_by_test_id("top-clock-anomaly-badge").wait_for(state="visible", timeout=10000)
-                    self.assertNotIn("2099", page.get_by_test_id("top-last-sync-finished").inner_text())
-
-                    # Click flagship research example
-                    page.get_by_test_id("ask-example-flagship-commodities").click()
-                    page.get_by_test_id("research-explorer-view").wait_for(state="visible", timeout=15000)
-
-                    # Verify relationship graph edges including UNTESTED edge click inspector
-                    page.get_by_test_id("graph-edge-edge_untested_trade_lag").click()
-                    page.get_by_test_id("graph-edge-inspector").wait_for(state="visible", timeout=5000)
-                    self.assertIn("UNTESTED", page.get_by_test_id("graph-edge-inspector").inner_text())
-
-                    # Click evidence row -> source provenance inspector opens
-                    page.get_by_test_id("evidence-row-2026-10-06").click()
-                    page.get_by_test_id("source-record-inspector").wait_for(state="visible", timeout=10000)
-                    self.assertIn("nsdl_fpi_daily_archive", page.get_by_test_id("source-record-inspector").inner_text())
-
-                    # Explain with Qwen offline retains completed evidence & shows DATABASE SUMMARY
-                    page.get_by_test_id("ask-qwen-explain-btn").click()
-                    page.get_by_test_id("ask-fallback-summary").wait_for(state="visible", timeout=15000)
-                    self.assertIn("Database summary.", page.get_by_test_id("ask-qwen-box").inner_text())
-
-                    # Submit correction & verify pending -> approve -> export workflow
-                    page.get_by_test_id("flag-correct-toggle-btn").click()
-                    page.get_by_test_id("fb-claim-input").fill("Sample wording ambiguity")
-                    page.get_by_test_id("fb-correction-input").fill("FPIs supplied flows; commodities supplied returns")
-                    page.get_by_test_id("fb-submit-btn").click()
-                    page.get_by_test_id("learning-status-msg").wait_for(state="visible", timeout=10000)
-                    self.assertIn("pending_review", page.get_by_test_id("learning-status-msg").inner_text())
-
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as pw:
+                browser = pw.chromium.launch(executable_path=shutil.which("google-chrome") or shutil.which("chromium"), headless=True)
+                try:
+                    yield browser.new_page(viewport={"width": 1440, "height": 1100}), port
+                finally:
                     browser.close()
         finally:
             srv.should_exit = True
             thr.join(timeout=5)
+
+    def _seed_two_companies_catalog_and_bars(self) -> None:
+        with connect(self.root) as db:
+            db.execute(
+                """
+                INSERT INTO instrument_master VALUES
+                ('NSE_EQ|INE338I01027', 'INE338I01027', 'MOTILALOFS', 'Motilal Oswal Financial Services Ltd.', 'NSE', 'NSE_EQ', 'EQ', 'NSE_EQ|INE338I01027', 'Financial Services', 'Capital Markets', 'Broking', 'MID_CAP', 0.05, 1, NULL, TRUE, '2016-01-01', NULL, '2007-09-11', '[]', 'test', 'v1', '2026-12-10T00:00:00Z'),
+                ('NSE_EQ|INF247L01EV3', 'INF247L01EV3', 'MOCAPITAL', 'MOTILALAMC - MOCAPITAL', 'NSE', 'NSE_EQ', 'EQ', 'NSE_EQ|INF247L01EV3', 'ETF', 'Mutual Fund', 'ETF', 'ETF', 0.01, 1, NULL, TRUE, '2023-01-01', NULL, '2023-01-01', '[]', 'test', 'v1', '2026-12-10T00:00:00Z'),
+                ('NSE_FO|59042', NULL, 'MOTILALOFS FUT 29 DEC 26', 'MOTILAL OSWAL FIN LTD', 'NSE', 'NSE_FO', 'FUT', 'NSE_FO|59042', 'Derivatives', 'Derivatives', 'FUT', 'MID_CAP', 0.05, 100, '2026-12-29', TRUE, '2026-10-01', NULL, NULL, '[]', 'test', 'v1', '2026-12-10T00:00:00Z'),
+                ('NSE_EQ|INE002A01018', 'INE002A01018', 'RELIANCE', 'Reliance Industries Ltd.', 'NSE', 'NSE_EQ', 'EQ', 'NSE_EQ|INE002A01018', 'Energy', 'Oil Gas', 'Refining', 'LARGE_CAP', 0.05, 1, NULL, TRUE, '2016-01-01', NULL, '1995-11-29', '["RIL"]', 'test', 'v1', '2026-12-10T00:00:00Z'),
+                ('NSE_EQ|INE614G01033', 'INE614G01033', 'RPOWER', 'Reliance Power Ltd.', 'NSE', 'NSE_EQ', 'EQ', 'NSE_EQ|INE614G01033', 'Utilities', 'Power', 'Generation', 'SMALL_CAP', 0.01, 1, NULL, TRUE, '2016-01-01', NULL, '2008-02-11', '[]', 'test', 'v1', '2026-12-10T00:00:00Z')
+                """
+            )
+        rows = []
+        for iid, sym, base_px in (("NSE_EQ|INE338I01027", "MOTILALOFS", 1250.0), ("NSE_EQ|INE002A01018", "RELIANCE", 2950.0)):
+            for idx, d in enumerate(["2026-12-08", "2026-12-09", "2026-12-10"]):
+                px = base_px + idx * 10.0
+                rows.append([iid, sym, pd.Timestamp(f"{d}T15:30:00+05:30"), px, px + 5.0, px - 5.0, px, 100000 + idx * 1000, 0, pd.Timestamp(f"{d}T15:35:00+05:30")])
+        df = pd.DataFrame(rows, columns=["instrument_id", "symbol", "timestamp", "open", "high", "low", "close", "volume", "oi", "available_at"])
+        market_store.quarantine_and_save_market_bars(df, exchange="NSE", segment="NSE_EQ", timeframe="1d", adjustment="raw", source="upstox_test_fixture", root=self.root)
+
+    def test_company_workspace_browser(self) -> None:
+        from playwright.sync_api import expect
+
+        self._seed_two_companies_catalog_and_bars()
+        filing_url = "https://nsearchives.nseindia.in/corporate/MOTILALOFS_TEST.pdf"
+        with self._browser_page() as (page, port):
+            page.route("**/api/market/research/company-filing", lambda route: route.fulfill(json={
+                "primary_filing": {"title": "Fixture announcement", "original_document_url": filing_url,
+                                   "section_or_subject": "Page 2", "passage_excerpt": "Fixture disclosure"},
+                "tavily_outcome": {"outcome": "missing_key"},
+            }))
+            page.route("**/api/market/research/find-evidence", lambda route: route.fulfill(json={
+                "tavily_outcome": {"outcome": "missing_key"}, "items": [],
+            }))
+            page.goto(f"http://127.0.0.1:{port}/")
+            page.get_by_role("tab", name="Research").click()
+            question = page.get_by_test_id("ask-quantdesk-input")
+            question.fill("motilal oswal share")
+            question.press("Enter")
+            page.get_by_test_id("company-match-NSE_EQ|INE338I01027").click()
+            page.get_by_test_id("company-btn-price-history").click()
+            expect(page.get_by_test_id("company-last-date")).to_contain_text("2026-12-10")
+            page.get_by_test_id("company-btn-latest-filing").click()
+            expect(page.get_by_test_id("filing-original-url")).to_have_attribute("href", filing_url)
+            expect(page.get_by_test_id("filing-page-section")).to_have_text("Page 2")
+            _capture_review(page, "company-filing")
+            page.get_by_test_id("company-btn-search-online").click()
+            expect(page.get_by_test_id("tavily-outcome-badge")).to_contain_text("Missing API key")
+            question.fill("reliance share")
+            question.press("Enter")
+            expect(page.get_by_test_id("company-meta-symbol")).to_contain_text("RELIANCE")
+            expect(page.get_by_test_id("filing-original-url")).to_have_count(0)
+
+    def test_company_catalog_resolution_disambiguation_price_history_and_second_company(self) -> None:
+        self._seed_two_companies_catalog_and_bars()
+        res_m = ask_mod.ask_quantdesk("motilal oswal share", root=self.root)
+        self.assertEqual(res_m["intent"], "company_research")
+        self.assertEqual(res_m["selected_instrument"]["symbol"], "MOTILALOFS")
+        self.assertGreaterEqual(len(res_m["matches"]), 2)
+        self.assertEqual(res_m["price_history"]["last_available_date"], "2026-12-10")
+        self.assertEqual(res_m["price_history"]["total_bars"], 3)
+
+        # User clicks alternate plausible match cleanly
+        res_alt = ask_mod.ask_quantdesk("motilal oswal share", instrument_id="NSE_EQ|INF247L01EV3", root=self.root)
+        self.assertEqual(res_alt["selected_instrument"]["symbol"], "MOCAPITAL")
+        self.assertEqual(res_alt["price_history"]["status"], "no_local_bars")
+
+        # Second company works through the exact same generic catalog path without company-specific keyword rules
+        res_r = ask_mod.ask_quantdesk("reliance share", root=self.root)
+        self.assertEqual(res_r["intent"], "company_research")
+        self.assertEqual(res_r["selected_instrument"]["symbol"], "RELIANCE")
+        self.assertGreaterEqual(len(res_r["matches"]), 2)
+        self.assertEqual(res_r["price_history"]["last_available_date"], "2026-12-10")
+        self.assertIn("Reliance Industries Ltd.", res_r["answer"])
+
+    def test_tavily_six_outcomes_cache_labels_request_trace_and_latest_filing(self) -> None:
+        self._seed_two_companies_catalog_and_bars()
+
+        # Simple valid compressed PDF bytes
+        import zlib as _z
+        pdf_stream = _z.compress(b"BT (Pursuant to Regulation 30, Motilal Oswal Financial Services Ltd reported FY26 results.) Tj ET")
+        pdf_bytes = b"%PDF-1.4\n1 0 obj << /Length 10 >> stream\n" + pdf_stream + b"\nendstream\nendobj\n%%EOF"
+        ann_json = json.dumps([{"symbol": "MOTILALOFS", "desc": "General Updates", "an_dt": "10-Dec-2026 18:31:56", "attchmntText": "Intimation under Reg 30", "attchmntFile": "https://nsearchives.nseindia.in/corporate/MOTILALOFS_TEST.pdf"}]).encode()
+        ar_json = json.dumps({"data": [{"fromYr": "2025", "toYr": "2026", "submission_type": "Revised", "broadcast_dttm": "29-JUN-2026 21:11:20", "fileName": "https://nsearchives.nseindia.in/annual_reports/AR_MOTILAL.pdf", "attFileSize": "5 MB"}]}).encode()
+
+        # 1) missing_key -> tavily_outcome == "missing_key", direct official archive filing still succeeds
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("TAVILY_API_KEY", None)
+            self.assertFalse(web_evidence.get_tavily_status()["configured"])
+
+            def _mock_direct(url: str, *, method: str = "GET", json_body=None, headers=None):
+                if "corporate-announcements" in url:
+                    return {"status_code": 200, "url": url, "content_type": "application/json", "content": ann_json}
+                if "annual-reports" in url:
+                    return {"status_code": 200, "url": url, "content_type": "application/json", "content": ar_json}
+                return {"status_code": 200, "url": url, "content_type": "application/pdf", "content": pdf_bytes}
+
+            fil_missing = company_research.fetch_company_latest_filing("NSE_EQ|INE338I01027", fetch_fn=_mock_direct, root=self.root)
+            self.assertEqual(fil_missing["tavily_outcome"]["outcome"], "missing_key")
+            self.assertEqual(fil_missing["primary_filing"]["provenance_mode"], "direct_official_archive")
+            self.assertIn("Pursuant to Regulation 30", fil_missing["primary_filing"]["passage_excerpt"])
+            self.assertEqual([s["step"] for s in fil_missing["request_trace"]], ["browser_or_client", "fastapi_route", "tavily_search", "direct_official_archive", "source_verification"])
+
+            # Second identical fetch reports cached provenance accurately
+            ev1 = web_evidence.find_online_evidence("https_direct", direct_urls=["https://example.org/report.pdf"], fetch_fn=_mock_direct, root=self.root)
+            self.assertEqual(ev1["items"][0]["provenance_mode"], "direct_url")
+            ev2 = web_evidence.find_online_evidence("https_direct", direct_urls=["https://example.org/report.pdf"], fetch_fn=_mock_direct, root=self.root)
+            self.assertTrue(ev2["items"][0]["from_cache"])
+            self.assertEqual(ev2["items"][0]["provenance_mode"], "cached")
+
+        # 2-6) With key present (never printed anywhere): auth_failed, quota_exceeded, timeout, zero_results, success
+        secret_tok = "tvly-SECRET-DO-NOT-PRINT-12345"
+        with mock.patch.dict(os.environ, {"TAVILY_API_KEY": secret_tok}):
+            self.assertTrue(web_evidence.get_tavily_status()["configured"])
+            self.assertNotIn(secret_tok, json.dumps(web_evidence.get_tavily_status()))
+
+            for status_code, expected in ((401, "auth_failed"), (429, "quota_exceeded")):
+                res_err = web_evidence.search_tavily_with_diagnostics("brent crude", fetch_fn=lambda *a, _c=status_code, **kw: {"status_code": _c, "content": b""})
+                self.assertEqual(res_err["outcome"], expected)
+                self.assertEqual(res_err["http_status"], status_code)
+
+            def _raise_to(*a, **kw):
+                raise TimeoutError("timed out")
+            self.assertEqual(web_evidence.search_tavily_with_diagnostics("brent", fetch_fn=_raise_to)["outcome"], "timeout")
+
+            self.assertEqual(
+                web_evidence.search_tavily_with_diagnostics("brent", fetch_fn=lambda *a, **kw: {"status_code": 200, "content": b'{"results": []}'})["outcome"],
+                "zero_results",
+            )
+
+            def _mock_tav_ok(url: str, *, method: str = "GET", json_body=None, headers=None):
+                if "api.tavily.com" in url:
+                    return {
+                        "status_code": 200,
+                        "url": url,
+                        "content": json.dumps({"results": [{"title": "NSE MOTILALOFS Filing PDF", "url": "https://nsearchives.nseindia.in/corporate/TAV_MOTILAL.pdf", "content": "Regulation 30 filing"}]}).encode(),
+                    }
+                if "corporate-announcements" in url:
+                    return {"status_code": 200, "url": url, "content_type": "application/json", "content": ann_json}
+                if "annual-reports" in url:
+                    return {"status_code": 200, "url": url, "content_type": "application/json", "content": ar_json}
+                return {"status_code": 200, "url": url, "content_type": "application/pdf", "content": pdf_bytes}
+
+            fil_ok = company_research.fetch_company_latest_filing("NSE_EQ|INE338I01027", fetch_fn=_mock_tav_ok, root=self.root)
+            self.assertEqual(fil_ok["tavily_outcome"]["outcome"], "success")
+            self.assertEqual(fil_ok["tavily_discovered_url"], "https://nsearchives.nseindia.in/corporate/TAV_MOTILAL.pdf")
+            self.assertEqual(fil_ok["primary_filing"]["provenance_mode"], "tavily_and_official_verified")
+            self.assertNotIn(secret_tok, json.dumps(fil_ok))

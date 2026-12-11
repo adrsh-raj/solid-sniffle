@@ -16,6 +16,12 @@ from .ask_quantdesk import (
     explain_ask_result_with_qwen,
     resolve_cached_ask_result,
 )
+from .company_research import (
+    fetch_company_latest_filing,
+    get_company_price_history,
+    get_supported_research_capabilities,
+    resolve_company_query,
+)
 from .learning_loop import (
     evaluate_learning_baseline,
     export_approved_training_examples,
@@ -30,7 +36,7 @@ from .research_catalog import (
 )
 from .research_explorer import explore_research_question
 from .research_statistics import compare_series, run_event_study
-from .web_evidence import find_online_evidence, list_cached_web_evidence
+from .web_evidence import find_online_evidence, get_tavily_status, list_cached_web_evidence
 from .downloader import (
     control_download_job,
     get_download_job,
@@ -612,6 +618,15 @@ class AskQuantDeskRequest(BaseModel):
     lag_days: int = Field(0, ge=0, le=5)
     alignment: Literal["same_calendar_date", "strict_prior_available"] = "same_calendar_date"
     use_qwen_planner: bool = False
+    instrument_id: str | None = None
+    include_filing: bool = False
+
+
+class CompanyFilingRequest(BaseModel):
+    instrument_id: str = Field(..., min_length=1, max_length=120)
+    query_hint: str | None = None
+    prefer_annual_report: bool = False
+    use_tavily: bool = True
 
 
 class AskQuantDeskExplainRequest(BaseModel):
@@ -665,7 +680,7 @@ class ReviewFeedbackRequest(BaseModel):
 
 @router.post("/market/ask")
 def market_ask_quantdesk_endpoint(req: AskQuantDeskRequest):
-    """Read-only intent-routed research Q&A (coverage, FII/Nifty event study, and multi-series Research Explorer)."""
+    """Read-only intent-routed research Q&A (coverage, FII/Nifty event study, Research Explorer, and company lookup)."""
     q = req.question.strip()
     if not q:
         raise HTTPException(422, "Question cannot be empty.")
@@ -677,6 +692,8 @@ def market_ask_quantdesk_endpoint(req: AskQuantDeskRequest):
                 lag_days=req.lag_days,
                 alignment=req.alignment,
                 use_qwen_planner=req.use_qwen_planner,
+                instrument_id=req.instrument_id,
+                include_filing=req.include_filing,
                 db=db,
                 root=data.ROOT,
             )
@@ -778,14 +795,61 @@ def market_research_explore_endpoint(req: AskQuantDeskRequest):
 
 @router.post("/market/research/find-evidence")
 def market_research_find_evidence_endpoint(req: FindEvidenceRequest):
+    return find_online_evidence(
+        req.query,
+        direct_urls=req.direct_urls,
+        use_tavily_if_configured=req.use_tavily_if_configured,
+        root=data.ROOT,
+    )
+
+
+@router.get("/market/research/tavily-status")
+def market_research_tavily_status_endpoint():
+    """Inspect running backend environment for TAVILY_API_KEY presence without logging or returning secrets."""
+    return get_tavily_status()
+
+
+@router.get("/market/research/capabilities")
+def market_research_capabilities_endpoint():
+    """Return dynamic research capabilities and suggested examples grounded in current workspace datasets."""
     with data.database() as db:
-        return find_online_evidence(
-            req.query,
-            direct_urls=req.direct_urls,
-            use_tavily_if_configured=req.use_tavily_if_configured,
-            db=db,
-            root=data.ROOT,
-        )
+        caps = get_supported_research_capabilities(db=db, root=data.ROOT)
+    return {
+        "capabilities": caps,
+        "examples": [c["example_question"] for c in caps if c.get("example_question")],
+        "tavily_status": get_tavily_status(),
+    }
+
+
+@router.get("/market/research/company-resolve")
+def market_research_company_resolve_endpoint(
+    q: str = Query(..., min_length=1, max_length=200),
+    instrument_id: str | None = Query(None),
+    limit: int = Query(8, ge=1, le=20),
+):
+    with data.database() as db:
+        return resolve_company_query(q, instrument_id=instrument_id, limit=limit, db=db, root=data.ROOT)
+
+
+@router.get("/market/research/company-price-history")
+def market_research_company_price_history_endpoint(
+    instrument_id: str = Query(..., min_length=1, max_length=120),
+    timeframe: str = Query("1d"),
+    max_points: int = Query(260, ge=20, le=2000),
+):
+    with data.database() as db:
+        return get_company_price_history(instrument_id, timeframe=timeframe, max_points=max_points, db=db, root=data.ROOT)
+
+
+@router.post("/market/research/company-filing")
+def market_research_company_filing_endpoint(req: CompanyFilingRequest):
+    return fetch_company_latest_filing(
+        req.instrument_id,
+        query_hint=req.query_hint,
+        prefer_annual_report=req.prefer_annual_report,
+        use_tavily=req.use_tavily,
+        root=data.ROOT,
+    )
 
 
 @router.get("/market/research/evidence-cache")

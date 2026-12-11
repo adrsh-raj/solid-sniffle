@@ -11,6 +11,7 @@ import re
 import socket
 import uuid
 import zlib
+import time
 from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -169,31 +170,58 @@ def sanitize_untrusted_text(raw_text: str, *, max_len: int = 1200) -> tuple[str,
     return cleaned, had_injection
 
 
+def _decode_pdf_tj_array(arr_txt: str) -> str:
+    """Reconstruct readable text from PDF TJ array without splitting single-glyph kerning pairs into spaced letters."""
+    buf: list[str] = []
+    for m in re.finditer(r"\(([^()\\]*(?:\\.[^()\\]*)*)\)|(-?\d+(?:\.\d+)?)", arr_txt):
+        if m.group(1) is not None:
+            piece = m.group(1).replace(r"\(", "(").replace(r"\)", ")").replace(r"\\", "\\")
+            buf.append(piece)
+        elif m.group(2) is not None:
+            try:
+                if float(m.group(2)) <= -140:
+                    if buf and not buf[-1].endswith(" "):
+                        buf.append(" ")
+            except ValueError:
+                pass
+    return "".join(buf)
+
+
 def extract_pdf_pages_pure_python(pdf_bytes: bytes) -> list[dict[str, Any]]:
     """Extract readable text snippets per page from simple/FlateDecode PDFs using stdlib zlib (untrusted input)."""
     raw_latin = pdf_bytes.decode("latin1", errors="ignore")
     pages: list[dict[str, Any]] = []
     # Match compressed or uncompressed stream bodies
-    for idx, m in enumerate(re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, flags=re.S), start=1):
+    for _idx, m in enumerate(re.finditer(rb"stream\r?\n(.*?)\r?\nendstream", pdf_bytes, flags=re.S), start=1):
         chunk = m.group(1)
+        if chunk.startswith(b"\xff\xd8\xff") or chunk.startswith(b"\x00\x01\x00\x00") or chunk.startswith(b"OTTO"):
+            continue
         decoded_txt = ""
         try:
             decomp = zlib.decompress(chunk)
             decoded_txt = decomp.decode("latin1", errors="ignore")
         except zlib.error:
             decoded_txt = chunk.decode("latin1", errors="ignore")
+
+        # Skip embedded font/image tables that accidentally contain parenthesis bytes
+        if any(sig in decoded_txt[:300] for sig in ("DSIG", "OS/2", "cmap", "JFIF")) and "BT" not in decoded_txt:
+            continue
+
         lit_parts = re.findall(r"\(([^()\\]{2,200})\)\s*Tj|\[(.*?)\]\s*TJ", decoded_txt, flags=re.S)
         extracted: list[str] = []
         for single, arr in lit_parts:
             if single:
                 extracted.append(single)
             elif arr:
-                extracted.extend(re.findall(r"\(([^()\\]{1,200})\)", arr))
-        if not extracted and ("BT" in decoded_txt or "ET" in decoded_txt):
-            # Fallback plain ASCII strings inside text blocks
-            extracted = re.findall(r"[A-Za-z0-9%,.\-:₹$/]{4,}", decoded_txt)
-        joined = " ".join(extracted).strip()
-        if joined:
+                frag = _decode_pdf_tj_array(arr).strip()
+                if frag:
+                    extracted.append(frag)
+        if not extracted and ("BT" in decoded_txt and "ET" in decoded_txt):
+            # Fallback only inside explicit BT..ET text blocks, excluding PDF operator tokens starting with '/'
+            bt_blocks = " ".join(re.findall(r"\bBT\b(.*?)\bET\b", decoded_txt, flags=re.S))
+            extracted = re.findall(r"\(([^()\\]{2,200})\)", bt_blocks)
+        joined = " ".join(" ".join(extracted).split()).strip()
+        if joined and not joined.lstrip().startswith("/"):
             sanitized, inj = sanitize_untrusted_text(joined, max_len=1500)
             pages.append({"page": len(pages) + 1, "text": sanitized, "had_injection_directive": inj})
         if len(pages) >= 25:
@@ -204,6 +232,7 @@ def extract_pdf_pages_pure_python(pdf_bytes: bytes) -> list[dict[str, Any]]:
         if ascii_runs:
             sanitized, inj = sanitize_untrusted_text(" ".join(ascii_runs), max_len=1500)
             pages.append({"page": 1, "text": sanitized, "had_injection_directive": inj})
+    # Rank substantive content pages ahead of tiny signature stamps when choosing preview order (keep original page #)
     return pages
 
 
@@ -285,8 +314,17 @@ def _inspect_downloaded_source(
     if ext == ".pdf" or raw_bytes[:4] == b"%PDF":
         pages = extract_pdf_pages_pure_python(raw_bytes)
         if pages:
-            page_ref = f"Page {pages[0]['page']} of {len(pages)}"
-            passage = pages[0]["text"]
+            # Prefer substantive narrative/body page over tiny signature stamps or glyph tables
+            best_page = max(
+                pages,
+                key=lambda p: (
+                    0 if ("digitally signed by" in p["text"].lower() and len(p["text"]) < 180) else 1,
+                    len(re.findall(r"\b[a-z]{3,}\b", p["text"])),
+                    len(p["text"]),
+                ),
+            )
+            page_ref = f"Page {best_page['page']} of {len(pages)}"
+            passage = best_page["text"]
             had_injection = any(p["had_injection_directive"] for p in pages)
         else:
             passage = "PDF binary downloaded; readable text stream could not be extracted cleanly without external PDF parser."
@@ -383,16 +421,20 @@ def _inspect_downloaded_source(
                 )
 
     changed_from: str | None = None
+    content_unchanged_from_cache = False
     ev_id = f"wev_{raw_sha[:12]}_{uuid.uuid4().hex[:6]}"
 
     def _save(conn: duckdb.DuckDBPyConnection) -> None:
-        nonlocal changed_from
+        nonlocal changed_from, content_unchanged_from_cache
         prev = conn.execute(
             "SELECT raw_sha256 FROM web_evidence_cache WHERE normalized_url = ? ORDER BY retrieved_at DESC LIMIT 1",
             [norm_u],
         ).fetchone()
-        if prev and prev[0] and str(prev[0]) != raw_sha:
-            changed_from = str(prev[0])
+        if prev and prev[0]:
+            if str(prev[0]) != raw_sha:
+                changed_from = str(prev[0])
+            else:
+                content_unchanged_from_cache = True
         conn.execute(
             """
             INSERT OR REPLACE INTO web_evidence_cache VALUES (
@@ -429,6 +471,15 @@ def _inspect_downloaded_source(
         with connect(resolved_root) as conn:
             _save(conn)
 
+    if retrieval_path.startswith("tavily"):
+        provenance_mode = "tavily_discovery"
+    elif content_unchanged_from_cache:
+        provenance_mode = "cached"
+    elif retrieval_path.startswith("direct_official"):
+        provenance_mode = "direct_official_archive"
+    else:
+        provenance_mode = "direct_url"
+
     return {
         "evidence_id": ev_id,
         "state": "source_verified",
@@ -439,6 +490,8 @@ def _inspect_downloaded_source(
         "url": url,
         "normalized_url": norm_u,
         "retrieval_path": retrieval_path,
+        "provenance_mode": provenance_mode,
+        "from_cache": content_unchanged_from_cache,
         "retrieved_at": now_iso,
         "published_at": pub_date,
         "publication_date_known": pub_known,
@@ -454,6 +507,239 @@ def _inspect_downloaded_source(
         "untrusted_external_text": True,
         "prompt_injection_sanitized": had_injection,
     }
+
+
+def inspect_and_cache_web_source(
+    *,
+    url: str,
+    publisher: str,
+    title_hint: str,
+    query: str,
+    retrieval_path: str,
+    resp: dict[str, Any],
+    eligible_hint: bool = False,
+    root: Path | None = None,
+    db: duckdb.DuckDBPyConnection | None = None,
+) -> dict[str, Any]:
+    """Public wrapper storing and verifying downloaded official/discovered web content in web_evidence_cache."""
+    return _inspect_downloaded_source(
+        url=url,
+        publisher=publisher,
+        title_hint=title_hint,
+        query=query,
+        retrieval_path=retrieval_path,
+        resp=resp,
+        eligible_hint=eligible_hint,
+        root=root,
+        db=db,
+    )
+
+
+def get_tavily_status() -> dict[str, Any]:
+    """Inspect backend environment for TAVILY_API_KEY presence without logging or returning key characters."""
+    configured = bool((os.environ.get("TAVILY_API_KEY") or "").strip())
+    return {
+        "provider": "tavily",
+        "env_var": "TAVILY_API_KEY",
+        "configured": configured,
+        "status": "ready" if configured else "missing_key",
+        "endpoint": "https://api.tavily.com/search",
+        "message": (
+            "Tavily web discovery key is configured in the running backend environment."
+            if configured
+            else "TAVILY_API_KEY is not set in the running backend environment. Official archives and direct exchange filings still run."
+        ),
+    }
+
+
+def search_tavily_with_diagnostics(
+    query: str,
+    *,
+    fetch_fn: Callable[..., dict[str, Any]] | None = None,
+    max_results: int = 4,
+) -> dict[str, Any]:
+    """Execute read-only Tavily discovery with explicit classification for all 6 diagnostic provider states."""
+    clean_q = _scrub_search_query(query)
+    if not clean_q:
+        return {
+            "outcome": "zero_results",
+            "configured": bool((os.environ.get("TAVILY_API_KEY") or "").strip()),
+            "http_status": None,
+            "lead_count": 0,
+            "leads": [],
+            "message": "Search query was empty after scrubbing private/secret tokens.",
+            "latency_ms": 0.0,
+        }
+    api_key = (os.environ.get("TAVILY_API_KEY") or "").strip()
+    if not api_key:
+        return {
+            "outcome": "missing_key",
+            "configured": False,
+            "http_status": None,
+            "lead_count": 0,
+            "leads": [],
+            "message": "TAVILY_API_KEY is missing in running backend environment.",
+            "latency_ms": 0.0,
+        }
+
+    fetcher = fetch_fn or _default_fetch_url
+    t0 = time.perf_counter()
+    try:
+        tav_resp = fetcher(
+            "https://api.tavily.com/search",
+            method="POST",
+            json_body={
+                "api_key": api_key,
+                "query": clean_q,
+                "search_depth": "basic",
+                "max_results": max(1, min(int(max_results), 8)),
+                "include_answer": False,
+            },
+            headers={"Content-Type": "application/json"},
+        )
+    except Exception as exc:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        is_timeout = isinstance(exc, (TimeoutError, httpx.TimeoutException)) or "timeout" in type(exc).__name__.lower()
+        return {
+            "outcome": "timeout" if is_timeout else "provider_error",
+            "configured": True,
+            "http_status": None,
+            "lead_count": 0,
+            "leads": [],
+            "message": (
+                f"Tavily search timed out after {elapsed:.0f} ms."
+                if is_timeout
+                else f"Tavily request failed ({type(exc).__name__})."
+            ),
+            "latency_ms": elapsed,
+        }
+
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    code = int(tav_resp.get("status_code") or 0)
+    if code in (401, 403):
+        return {
+            "outcome": "auth_failed",
+            "configured": True,
+            "http_status": code,
+            "lead_count": 0,
+            "leads": [],
+            "message": f"Tavily API rejected credentials (HTTP {code}). Check TAVILY_API_KEY validity.",
+            "latency_ms": elapsed,
+        }
+    if code in (402, 429, 432, 433):
+        return {
+            "outcome": "quota_exceeded",
+            "configured": True,
+            "http_status": code,
+            "lead_count": 0,
+            "leads": [],
+            "message": f"Tavily API rate limit or quota exceeded (HTTP {code}).",
+            "latency_ms": elapsed,
+        }
+    if code == 408 or code == 504:
+        return {
+            "outcome": "timeout",
+            "configured": True,
+            "http_status": code,
+            "lead_count": 0,
+            "leads": [],
+            "message": f"Tavily API upstream timeout (HTTP {code}).",
+            "latency_ms": elapsed,
+        }
+    if code != 200:
+        return {
+            "outcome": "provider_error",
+            "configured": True,
+            "http_status": code,
+            "lead_count": 0,
+            "leads": [],
+            "message": f"Tavily API returned HTTP {code}.",
+            "latency_ms": elapsed,
+        }
+
+    try:
+        data = json.loads(bytes(tav_resp.get("content") or b"{}").decode("utf-8", errors="ignore"))
+    except json.JSONDecodeError:
+        return {
+            "outcome": "provider_error",
+            "configured": True,
+            "http_status": 200,
+            "lead_count": 0,
+            "leads": [],
+            "message": "Tavily API returned non-JSON payload.",
+            "latency_ms": elapsed,
+        }
+
+    leads: list[dict[str, Any]] = []
+    for res in (data.get("results") or [])[:max_results]:
+        u = str(res.get("url") or "").strip()
+        snip, _ = sanitize_untrusted_text(str(res.get("content") or ""), max_len=360)
+        leads.append({
+            "state": "found_on_web",
+            "source_verified": False,
+            "eligible_for_numerical_analysis": False,
+            "title": str(res.get("title") or u),
+            "url": u,
+            "publisher": urlparse(u).hostname or "web",
+            "snippet": snip,
+            "retrieval_path": "tavily_snippet_lead",
+        })
+    if not leads:
+        return {
+            "outcome": "zero_results",
+            "configured": True,
+            "http_status": 200,
+            "lead_count": 0,
+            "leads": [],
+            "message": "Tavily search succeeded (HTTP 200) but returned 0 matching leads.",
+            "latency_ms": elapsed,
+        }
+    return {
+        "outcome": "success",
+        "configured": True,
+        "http_status": 200,
+        "lead_count": len(leads),
+        "leads": leads,
+        "message": f"Tavily search returned {len(leads)} lead(s) (HTTP 200).",
+        "latency_ms": elapsed,
+    }
+
+
+def lookup_cached_web_source(
+    normalized_url: str,
+    *,
+    db: duckdb.DuckDBPyConnection | None = None,
+    root: Path | None = None,
+) -> dict[str, Any] | None:
+    """Return latest verified web_evidence_cache record for a URL labeled strictly as cached."""
+    resolved_root = Path(root) if root is not None else get_root()
+
+    def _q(conn: duckdb.DuckDBPyConnection) -> dict[str, Any] | None:
+        row = conn.execute(
+            """
+            SELECT evidence_id, url, normalized_url, publisher, title, retrieval_path,
+                   retrieved_at, published_at, publication_date_known, observation_period,
+                   page_or_table_ref, passage_excerpt, figure_vs_commentary,
+                   raw_sha256, cache_path, state, eligible_for_numerical_analysis, rejection_reason
+            FROM web_evidence_cache
+            WHERE normalized_url = ?
+            ORDER BY retrieved_at DESC LIMIT 1
+            """,
+            [normalized_url],
+        ).fetchone()
+        if not row:
+            return None
+        cols = [d[0] for d in conn.description]
+        rec = dict(zip(cols, row))
+        rec["source_verified"] = True
+        rec["from_cache"] = True
+        rec["provenance_mode"] = "cached"
+        return rec
+
+    if db is not None:
+        return _q(db)
+    with connect(resolved_root) as conn:
+        return _q(conn)
 
 
 def _scrub_search_query(query: str) -> str:
@@ -481,17 +767,29 @@ def find_online_evidence(
             "status": "error",
             "query": "",
             "path_used": "none",
-            "tavily_configured": bool(os.environ.get("TAVILY_API_KEY")),
+            "tavily_configured": bool((os.environ.get("TAVILY_API_KEY") or "").strip()),
+            "tavily_outcome": get_tavily_status(),
+            "web_leads": [],
             "items": [],
+            "verified_count": 0,
+            "numerical_eligible_count": 0,
+            "request_trace": [
+                {"step": "browser_or_client", "status": "received", "detail": "Empty query submitted"},
+                {"step": "fastapi_route", "status": "rejected", "detail": "Empty after secret/path scrubbing"},
+            ],
             "errors": ["Empty search query after scrubbing credentials/local identifiers."],
+            "queried_at": datetime.now(UTC).isoformat(),
         }
 
     fetcher = fetch_fn or _default_fetch_url
-    tavily_key = (os.environ.get("TAVILY_API_KEY") or "").strip() if use_tavily_if_configured else ""
     candidates: list[dict[str, Any]] = []
     web_leads: list[dict[str, Any]] = []
     errors: list[str] = []
     paths_used: list[str] = []
+    request_trace: list[dict[str, Any]] = [
+        {"step": "browser_or_client", "status": "ok", "detail": f"Submitted online evidence search: {clean_q[:100]}"},
+        {"step": "fastapi_route", "status": "ok", "detail": "Validated read-only online search parameters & URL allowlist"},
+    ]
 
     if direct_urls:
         paths_used.append("direct_url_open")
@@ -518,52 +816,53 @@ def find_online_evidence(
     if candidates and "direct_official_archive" not in paths_used:
         paths_used.append("direct_official_archive")
 
-    if tavily_key and not direct_urls:
-        try:
-            tav_resp = fetcher(
-                "https://api.tavily.com/search",
-                method="POST",
-                json_body={
-                    "api_key": tavily_key,
-                    "query": clean_q,
-                    "search_depth": "basic",
-                    "max_results": 4,
-                    "include_answer": False,
-                },
-                headers={"Content-Type": "application/json"},
-            )
-            if int(tav_resp.get("status_code") or 0) == 200:
-                paths_used.insert(0, "tavily_discovery")
-                data = json.loads(bytes(tav_resp["content"]).decode("utf-8", errors="ignore"))
-                for res in (data.get("results") or [])[:4]:
-                    u = str(res.get("url") or "").strip()
-                    snip, _ = sanitize_untrusted_text(str(res.get("content") or ""), max_len=360)
-                    lead = {
-                        "state": "found_on_web",
-                        "source_verified": False,
-                        "eligible_for_numerical_analysis": False,
-                        "title": str(res.get("title") or u),
+    if use_tavily_if_configured and not direct_urls:
+        tav = search_tavily_with_diagnostics(clean_q, fetch_fn=fetcher, max_results=4)
+        request_trace.append({
+            "step": "tavily_search",
+            "status": tav["outcome"],
+            "http_status": tav["http_status"],
+            "lead_count": tav["lead_count"],
+            "latency_ms": tav["latency_ms"],
+            "detail": tav["message"],
+        })
+        if tav["outcome"] == "success":
+            paths_used.insert(0, "tavily_discovery")
+            web_leads = list(tav["leads"])
+            for lead in web_leads:
+                u = lead["url"]
+                if u and all(c["url"] != u for c in candidates):
+                    candidates.append({
                         "url": u,
-                        "publisher": urlparse(u).hostname or "web",
-                        "snippet": snip,
-                        "retrieval_path": "tavily_snippet_lead",
-                    }
-                    web_leads.append(lead)
-                    if u and all(c["url"] != u for c in candidates):
-                        candidates.append({
-                            "url": u,
-                            "publisher": lead["publisher"],
-                            "title": lead["title"],
-                            "retrieval_path": "tavily_then_direct_open",
-                            "eligible_hint": False,
-                        })
-            else:
-                errors.append(f"Tavily search returned HTTP {tav_resp.get('status_code')}; fell back to direct official retrieval.")
-        except Exception as exc:
-            errors.append(f"Tavily discovery failed ({type(exc).__name__}); using direct official archives.")
+                        "publisher": lead["publisher"],
+                        "title": lead["title"],
+                        "retrieval_path": "tavily_then_direct_open",
+                        "eligible_hint": False,
+                    })
+        elif tav["outcome"] in ("auth_failed", "quota_exceeded", "timeout", "provider_error"):
+            errors.append(f"{tav['message']} Used direct official archives where available.")
+        elif tav["outcome"] == "zero_results":
+            paths_used.append("tavily_zero_results")
+    else:
+        tav = {
+            **get_tavily_status(),
+            "outcome": "skipped_direct_url" if direct_urls else "disabled_by_caller",
+            "http_status": None,
+            "lead_count": 0,
+            "leads": [],
+            "latency_ms": 0.0,
+        }
+        request_trace.append({
+            "step": "tavily_search",
+            "status": tav["outcome"],
+            "http_status": None,
+            "lead_count": 0,
+            "latency_ms": 0.0,
+            "detail": "Direct URL open requested or Tavily skipped cleanly.",
+        })
 
-    # Default official archive if query didn't hit a specific keyword and no direct/Tavily candidate matched
-    if not candidates:
+    # Default official archive ONLY when neither Tavily nor keywords found anything AND query seems macro/market related
+    if not candidates and any(kw in q_low for kw in ("fii", "fpi", "nifty", "brent", "gold", "rupee", "usdinr", "macro", "india")):
         candidates.append(
             {
                 "url": _OFFICIAL_PUBLISHER_SOURCES[0]["url"],
@@ -576,6 +875,7 @@ def find_online_evidence(
         paths_used.append("direct_official_archive")
 
     verified_items: list[dict[str, Any]] = []
+    cached_hits = 0
     for cand in candidates[:4]:
         u = str(cand["url"])
         if fetch_fn is None:
@@ -587,6 +887,11 @@ def find_online_evidence(
             resp = fetcher(u, method="GET")
             code = int(resp.get("status_code") or 0)
             if code != 200 or not resp.get("content"):
+                cached_fallback = lookup_cached_web_source(normalize_url(u), db=db, root=resolved_root)
+                if cached_fallback is not None:
+                    cached_hits += 1
+                    verified_items.append(cached_fallback)
+                    continue
                 errors.append(f"{cand['publisher']} ({u}) unavailable: HTTP {code}")
                 verified_items.append({
                     "evidence_id": None,
@@ -597,6 +902,8 @@ def find_online_evidence(
                     "title": cand["title"],
                     "url": u,
                     "retrieval_path": cand["retrieval_path"],
+                    "provenance_mode": "unavailable",
+                    "from_cache": False,
                     "error": f"HTTP {code}",
                 })
                 continue
@@ -611,8 +918,15 @@ def find_online_evidence(
                 root=resolved_root,
                 db=db,
             )
+            if item.get("from_cache"):
+                cached_hits += 1
             verified_items.append(item)
         except Exception as exc:
+            cached_fallback = lookup_cached_web_source(normalize_url(u), db=db, root=resolved_root)
+            if cached_fallback is not None:
+                cached_hits += 1
+                verified_items.append(cached_fallback)
+                continue
             errors.append(f"{cand['publisher']} ({u}) unreachable: {type(exc).__name__}: {exc}")
             verified_items.append({
                 "evidence_id": None,
@@ -623,19 +937,46 @@ def find_online_evidence(
                 "title": cand["title"],
                 "url": u,
                 "retrieval_path": cand["retrieval_path"],
+                "provenance_mode": "unavailable",
+                "from_cache": False,
                 "error": f"{type(exc).__name__}: {exc}",
             })
 
     verified_ok = [x for x in verified_items if x.get("source_verified")]
-    status = "ok" if verified_ok else ("partial" if web_leads else "unavailable")
+    request_trace.append({
+        "step": "source_verification",
+        "status": "ok" if verified_ok else ("leads_only" if web_leads else "no_verified_sources"),
+        "verified_count": len(verified_ok),
+        "cached_count": cached_hits,
+        "direct_official_count": sum(1 for x in verified_ok if x.get("provenance_mode") == "direct_official_archive"),
+        "tavily_discovery_count": sum(1 for x in verified_ok if x.get("provenance_mode") == "tavily_discovery"),
+        "detail": (
+            f"Verified {len(verified_ok)} source(s) (cached={cached_hits}, direct_official={sum(1 for x in verified_ok if x.get('provenance_mode') == 'direct_official_archive')}, tavily={sum(1 for x in verified_ok if x.get('provenance_mode') == 'tavily_discovery')})"
+        ),
+    })
+
+    if verified_ok:
+        status = "ok"
+    elif web_leads:
+        status = "partial"
+    elif tav.get("outcome") in ("missing_key", "auth_failed", "quota_exceeded", "timeout", "zero_results"):
+        status = str(tav["outcome"])
+    else:
+        status = "unavailable"
+
     return {
         "status": status,
         "query": clean_q,
-        "path_used": " + ".join(dict.fromkeys(paths_used)) if paths_used else "direct_official_archive",
-        "tavily_configured": bool(tavily_key),
+        "path_used": " + ".join(dict.fromkeys(paths_used)) if paths_used else (tav.get("outcome") or "none"),
+        "tavily_configured": bool(tav.get("configured")),
+        "tavily_outcome": tav,
+        "request_trace": request_trace,
         "web_leads": web_leads,
         "items": verified_items,
         "verified_count": len(verified_ok),
+        "cached_count": cached_hits,
+        "direct_official_count": sum(1 for x in verified_ok if x.get("provenance_mode") == "direct_official_archive"),
+        "tavily_discovery_count": sum(1 for x in verified_ok if x.get("provenance_mode") == "tavily_discovery"),
         "numerical_eligible_count": sum(1 for x in verified_ok if x.get("eligible_for_numerical_analysis")),
         "errors": errors,
         "queried_at": datetime.now(UTC).isoformat(),

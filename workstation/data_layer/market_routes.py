@@ -17,6 +17,10 @@ from .downloader import (
     list_download_jobs,
     start_bulk_download_job,
 )
+from .flows import (
+    explain_fii_cash_coverage_with_qwen,
+    get_fii_cash_coverage,
+)
 from .market_store import (
     assemble_scope_dataset,
     get_market_coverage_matrix,
@@ -561,6 +565,25 @@ def market_data_inventory_endpoint(
         quality_filter=quality_disposition or None,
         root=data.ROOT,
     )
+
+
+@router.get("/market/fii-cash-coverage")
+def market_fii_cash_coverage_endpoint():
+    """Read-only verified daily FII/FPI cash coverage directly from the running backend DuckDB helper."""
+    with data.database() as db:
+        return get_fii_cash_coverage(db=db)
+
+
+@router.post("/market/fii-cash-coverage/explain")
+def market_fii_cash_coverage_explain_endpoint():
+    """Freshly summarize ONLY the verified coverage result via local Ollama qwen3:4b (never persisted or authoritative)."""
+    with data.database() as db:
+        coverage = get_fii_cash_coverage(db=db)
+    explanation = explain_fii_cash_coverage_with_qwen(coverage)
+    return {
+        "coverage": coverage,
+        "explanation": explanation,
+    }
 
 
 @router.get("/market/series-samples")

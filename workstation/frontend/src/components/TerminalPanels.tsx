@@ -1037,6 +1037,9 @@ export function DataRegistryPanel({
   const [schedData, setSchedData] = useState<any>({ feeds: [], recent_runs: [], next_scheduled_run_ist: "", tracked_instrument_watermarks: 0 });
   const [schedBusyKey, setSchedBusyKey] = useState<string | null>(null);
   const [schedMsg, setSchedMsg] = useState("");
+  const [fiiCoverage, setFiiCoverage] = useState<any>(null);
+  const [qwenExplain, setQwenExplain] = useState<any>(null);
+  const [qwenLoading, setQwenLoading] = useState(false);
   const zipInputRef = useRef<HTMLInputElement>(null);
 
   async function refreshInventory() {
@@ -1115,6 +1118,28 @@ export function DataRegistryPanel({
     }
   }
 
+  async function explainDailyFiiCoverage() {
+    setQwenLoading(true);
+    try {
+      const res = await api<any>("market/fii-cash-coverage/explain", { method: "POST" });
+      if (res?.coverage) {
+        setFiiCoverage(res.coverage);
+      }
+      setQwenExplain(res?.explanation || { status: "error", error: "Empty response from backend", fresh: true, persisted: false });
+    } catch (e) {
+      setQwenExplain({
+        status: "unavailable",
+        model: "qwen3:4b",
+        text: null,
+        error: `Explain call failed (${String(e)}). Verified SQL card remains usable.`,
+        fresh: true,
+        persisted: false,
+      });
+    } finally {
+      setQwenLoading(false);
+    }
+  }
+
   async function refreshRegistries() {
     try {
       const q = new URLSearchParams({ timeframe: covTf, limit: "300" });
@@ -1126,7 +1151,7 @@ export function DataRegistryPanel({
       if (invSeriesFilter.trim()) iq.set("series_id", invSeriesFilter.trim());
       if (invYear.trim()) iq.set("year", invYear.trim());
       if (invQuality) iq.set("quality_disposition", invQuality);
-      const [c, cl, fm, sm, cv, qr, rc, os, uv, jb, inv, sc] = await Promise.all([
+      const [c, cl, fm, sm, cv, qr, rc, os, uv, jb, inv, sc, fiiCov] = await Promise.all([
         api<{ capabilities: any[] }>("capabilities"),
         api<{ calendars: any[] }>("calendars"),
         api<{ schedules: any[] }>("cost-models"),
@@ -1139,6 +1164,7 @@ export function DataRegistryPanel({
         api<{ jobs: any[] }>("data/jobs"),
         api<any>(`market/data-inventory?${iq.toString()}`).catch(() => ({ series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} })),
         api<any>("market/scheduler-status").catch(() => ({ feeds: [], recent_runs: [], next_scheduled_run_ist: "", tracked_instrument_watermarks: 0 })),
+        api<any>("market/fii-cash-coverage").catch(() => null),
       ]);
       setCaps(c.capabilities || []);
       setCals(cl.calendars || []);
@@ -1153,6 +1179,9 @@ export function DataRegistryPanel({
       setDlJobs(jb.jobs || []);
       setInvData(inv || { series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} });
       setSchedData(sc || { feeds: [], recent_runs: [], next_scheduled_run_ist: "", tracked_instrument_watermarks: 0 });
+      if (fiiCov) {
+        setFiiCoverage(fiiCov);
+      }
       if (selectedSampleSid) {
         await loadSamples(selectedSampleSid, sampleYear);
       }
@@ -1268,6 +1297,106 @@ export function DataRegistryPanel({
             <div className="kpi-box"><small>QUARANTINE / RECON</small><b>{summary.quarantined_anomalies ?? 0} / {Object.entries(summary.reconciliation_summary || {}).map(([k, v]) => `${k}:${v}`).join(",") || "0"}</b></div>
           </div>
         )}
+
+        {/* Authoritative Read-Only Daily FII Coverage + Fresh Local Qwen Explainer */}
+        <div className="panel-card" style={{ marginTop: 8, background: "#070c11" }} data-testid="f8-daily-fii-coverage-card">
+          <div className="row-between">
+            <div>
+              <strong>Daily FII coverage</strong>
+              <small style={{ display: "block", color: "#94a3b8" }}>
+                Direct SQL query over verified daily FII/FPI cash rows (excludes monthly, REFERENCE_ONLY, and QUARANTINED data).
+              </small>
+            </div>
+            <div className="row-gap">
+              <span className="badge badge-green">VERIFIED SQL</span>
+              <button
+                type="button"
+                className="btn-primary"
+                data-testid="qwen-explain-btn"
+                disabled={qwenLoading}
+                onClick={explainDailyFiiCoverage}
+              >
+                {qwenLoading ? "Qwen se puch rahe hain..." : "Qwen se samjhao"}
+              </button>
+            </div>
+          </div>
+
+          <div className="kpi-strip" style={{ marginTop: 8 }}>
+            <div className="kpi-box">
+              <small>DISTINCT TRADING DATES</small>
+              <b data-testid="fii-cov-count">
+                {fiiCoverage ? fmtNum(fiiCoverage.distinct_dates_count, 0) : "—"}
+              </b>
+            </div>
+            <div className="kpi-box">
+              <small>LATEST TRADING DATE</small>
+              <b data-testid="fii-cov-latest-date">
+                {fiiCoverage ? (fiiCoverage.latest_trading_date || "None (empty)") : "—"}
+              </b>
+            </div>
+            <div className="kpi-box">
+              <small>LATEST SOURCES / VENUES</small>
+              <b data-testid="fii-cov-sources" style={{ fontSize: 12 }}>
+                {fiiCoverage?.latest_date_sources?.length
+                  ? fiiCoverage.latest_date_sources.map((s: any) => `${s.source} (${s.venue_scope})`).join(" · ")
+                  : "—"}
+              </b>
+            </div>
+            <div className="kpi-box">
+              <small>QUERIED AT (IST)</small>
+              <b data-testid="fii-cov-queried-at" style={{ fontSize: 12 }}>
+                {fiiCoverage?.queried_at_ist ? `${fiiCoverage.queried_at_ist} IST` : "—"}
+              </b>
+            </div>
+          </div>
+
+          {qwenExplain && (
+            <div
+              className="panel-card"
+              data-testid="qwen-explain-box"
+              style={{ marginTop: 8, padding: 8, background: "#0b131c", borderColor: "#334155" }}
+            >
+              <div className="row-between">
+                <small className="mono" style={{ color: "#94a3b8" }}>
+                  Ollama ({qwenExplain.model || "qwen3:4b"} · Fresh · Not Saved · {qwenExplain.duration_ms ?? 0}ms
+                  {qwenExplain.eval_count != null ? ` · tokens=${qwenExplain.prompt_eval_count ?? 0}+${qwenExplain.eval_count}` : ""}
+                  {qwenExplain.done_reason ? ` · reason=${qwenExplain.done_reason}` : ""})
+                </small>
+                <span className={`badge ${qwenExplain.status === "ok" ? "badge-cyan" : "badge-amber"}`}>
+                  {String(qwenExplain.status || "error").toUpperCase()}
+                </span>
+              </div>
+              {qwenExplain.mismatch_warning && (
+                <div className="warn-banner" style={{ marginTop: 6 }} data-testid="qwen-mismatch-warning">
+                  {qwenExplain.mismatch_warning}
+                </div>
+              )}
+              {qwenExplain.error && (
+                <small className="mono" style={{ display: "block", marginTop: 6, color: "#fbbf24" }} data-testid="qwen-error-msg">
+                  {qwenExplain.error}
+                </small>
+              )}
+              {qwenExplain.fallback_text && (
+                <div
+                  className="mono"
+                  data-testid="qwen-fallback-summary"
+                  style={{ marginTop: 6, color: "#e2e8f0", fontSize: 12 }}
+                >
+                  <strong>{qwenExplain.fallback_label || "Database summary."}</strong> {qwenExplain.fallback_text}
+                </div>
+              )}
+              {qwenExplain.status === "ok" && qwenExplain.text && (
+                <div
+                  className="mono"
+                  data-testid="qwen-explain-text"
+                  style={{ marginTop: 6, whiteSpace: "pre-line", color: "#e2e8f0", fontSize: 12 }}
+                >
+                  {qwenExplain.text}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
 
         {/* Historical Reference Bundle Importer & Receipts */}
         <div className="panel-card" style={{ marginTop: 8, background: "#070c11" }}>

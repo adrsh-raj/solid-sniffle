@@ -5,12 +5,16 @@ import csv
 import hashlib
 import io
 import json
+import os
+import re
+import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import duckdb
+import httpx
 
 from .store import connect, digest_bytes, get_root, record_data_revision
 
@@ -819,3 +823,248 @@ def migrate_legacy_fii_dii_flows(
         except Exception:
             conn.execute("ROLLBACK")
             raise
+
+
+_DATE_TOKEN_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+_TIME_TOKEN_RE = re.compile(r"\b\d{1,2}:\d{2}(?::\d{2})?(?:[+-]\d{2}:\d{2})?(?:\s*(?:AM|PM|am|pm))?\b|\b\d{1,2}\s*(?:AM|PM|am|pm)\b")
+_INT_TOKEN_RE = re.compile(r"\b\d+\b")
+
+
+def get_fii_cash_coverage(
+    *,
+    db: duckdb.DuckDBPyConnection | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Read-only summary of verified daily FII/FPI cash coverage (excluding REFERENCE_ONLY, QUARANTINED, and monthly rows)."""
+    queried_at_ist = datetime.now(IST).isoformat(timespec="seconds")
+
+    def _query(conn: duckdb.DuckDBPyConnection) -> dict[str, Any]:
+        agg = conn.execute(
+            """
+            SELECT count(DISTINCT substr(trim(session_date), 1, 10)) AS distinct_dates_count,
+                   max(substr(trim(session_date), 1, 10)) AS latest_trading_date
+            FROM fii_dii_cash_flows
+            WHERE lower(trim(coalesce(frequency, ''))) = 'daily'
+              AND upper(trim(coalesce(investor_category, ''))) IN ('FII', 'FPI')
+              AND net_cr IS NOT NULL
+              AND NOT isnan(net_cr)
+              AND NOT isinf(net_cr)
+              AND session_date IS NOT NULL
+              AND trim(session_date) != ''
+              AND upper(trim(coalesce(quality_disposition, ''))) NOT IN ('REFERENCE_ONLY', 'QUARANTINED')
+            """
+        ).fetchone()
+        cnt = int(agg[0] or 0) if agg else 0
+        latest_d = str(agg[1])[:10] if agg and agg[1] and cnt > 0 else None
+        sources: list[dict[str, str]] = []
+        if latest_d:
+            src_rows = conn.execute(
+                """
+                SELECT DISTINCT
+                    coalesce(nullif(trim(source), ''), 'unknown') AS source,
+                    coalesce(nullif(trim(venue_scope), ''), 'UNKNOWN') AS venue_scope
+                FROM fii_dii_cash_flows
+                WHERE substr(trim(session_date), 1, 10) = ?
+                  AND lower(trim(coalesce(frequency, ''))) = 'daily'
+                  AND upper(trim(coalesce(investor_category, ''))) IN ('FII', 'FPI')
+                  AND net_cr IS NOT NULL
+                  AND NOT isnan(net_cr)
+                  AND NOT isinf(net_cr)
+                  AND upper(trim(coalesce(quality_disposition, ''))) NOT IN ('REFERENCE_ONLY', 'QUARANTINED')
+                ORDER BY source ASC, venue_scope ASC
+                """,
+                [latest_d],
+            ).fetchall()
+            sources = [{"source": str(r[0]), "venue_scope": str(r[1])} for r in src_rows]
+        return {
+            "distinct_dates_count": cnt,
+            "latest_trading_date": latest_d,
+            "latest_date_sources": sources,
+            "queried_at_ist": queried_at_ist,
+        }
+
+    if db is not None:
+        return _query(db)
+    with connect(root) as conn:
+        return _query(conn)
+
+
+def _strip_qwen_reasoning(raw_text: str) -> tuple[str, bool]:
+    txt = str(raw_text or "").strip()
+    if "</think>" in txt:
+        txt = txt.rsplit("</think>", 1)[1].strip()
+        stripped = True
+    elif "<think>" in txt:
+        txt = txt.replace("<think>", "").strip()
+        stripped = True
+    else:
+        stripped = False
+    lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
+    return " ".join(lines).strip(), stripped
+
+
+def format_database_summary(coverage: dict[str, Any]) -> str:
+    """Build deterministic one-sentence plain English summary directly from verified SQL metrics."""
+    cnt = int(coverage.get("distinct_dates_count") or 0)
+    latest_d = coverage.get("latest_trading_date")
+    sources = coverage.get("latest_date_sources") or []
+    if cnt <= 0 or not latest_d:
+        return "No verified daily FII/FPI cash records are present in the database (0 distinct trading dates)."
+    src_str = ", ".join(f"{s.get('source', 'unknown')} ({s.get('venue_scope', 'UNKNOWN')})" for s in sources) or "unknown source"
+    date_word = "date" if cnt == 1 else "dates"
+    return f"Verified SQL records show {cnt} distinct daily FII/FPI cash trading {date_word}, latest {latest_d} from {src_str}."
+
+
+def _detect_coverage_mismatch(text: str, coverage: dict[str, Any]) -> str | None:
+    if not text:
+        return None
+    allowed_dates = {
+        d for d in (coverage.get("latest_trading_date"), str(coverage.get("queried_at_ist") or "")[:10]) if d
+    }
+    found_dates = set(_DATE_TOKEN_RE.findall(text))
+    unexpected_dates = sorted(found_dates - allowed_dates)
+    if unexpected_dates:
+        return f"Model cited date(s) {unexpected_dates} outside verified SQL coverage ({sorted(allowed_dates)}); card values remain authoritative."
+
+    allowed_ints: set[int] = {int(coverage.get("distinct_dates_count") or 0)}
+    for d_str in allowed_dates:
+        for part in d_str.split("-"):
+            if part.isdigit():
+                allowed_ints.add(int(part))
+    q_ist = str(coverage.get("queried_at_ist") or "")
+    for tok in re.findall(r"\d+", q_ist):
+        allowed_ints.add(int(tok))
+
+    scrubbed = _DATE_TOKEN_RE.sub(" ", _TIME_TOKEN_RE.sub(" ", text))
+    scrubbed = re.sub(r"\b(?:1|one|2|two)\s+(?:line|sentence)s?\b", " ", scrubbed, flags=re.IGNORECASE)
+    nums = [int(tok) for tok in _INT_TOKEN_RE.findall(scrubbed)]
+    unexpected_nums = [n for n in nums if n not in allowed_ints]
+    if unexpected_nums:
+        return f"Model cited numeric value(s) {unexpected_nums} differing from verified SQL coverage; card values remain authoritative."
+    return None
+
+
+def explain_fii_cash_coverage_with_qwen(
+    coverage: dict[str, Any],
+    *,
+    ollama_base_url: str | None = None,
+    model: str = "qwen3:4b",
+    timeout_sec: float | None = None,
+    max_tokens: int = 160,
+) -> dict[str, Any]:
+    """Send ONLY verified read-only FII cash coverage metrics to fresh local Ollama /api/chat. Never writes to DB."""
+    base = (ollama_base_url or os.environ.get("QUANTDESK_OLLAMA_URL") or "http://127.0.0.1:11434").rstrip("/")
+    eff_timeout = float(timeout_sec if timeout_sec is not None else os.environ.get("QUANTDESK_OLLAMA_TIMEOUT", "25.0"))
+    facts = {
+        "distinct_dates_count": coverage.get("distinct_dates_count", 0),
+        "latest_trading_date": coverage.get("latest_trading_date"),
+        "latest_date_sources": coverage.get("latest_date_sources", []),
+        "queried_at_ist": coverage.get("queried_at_ist"),
+    }
+    db_fallback = format_database_summary(facts)
+    assistant_prefix = "The database shows"
+    payload = {
+        "model": model,
+        "think": False,
+        "stream": False,
+        "options": {"num_predict": int(max_tokens), "temperature": 0.0},
+        "messages": [
+            {
+                "role": "system",
+                "content": "Summarize the JSON in one plain English sentence mentioning date count, latest date, and source.",
+            },
+            {
+                "role": "user",
+                "content": json.dumps(facts, ensure_ascii=False),
+            },
+            {
+                "role": "assistant",
+                "content": f"<think>\n\n</think>\n\n{assistant_prefix}",
+            },
+        ],
+    }
+
+    t0 = time.monotonic()
+
+    def _err_resp(
+        status: str,
+        error_msg: str,
+        *,
+        text: str | None = None,
+        prompt_eval: int | None = None,
+        eval_cnt: int | None = None,
+        done_reason: str | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "status": status,
+            "model": model,
+            "text": text,
+            "error": error_msg,
+            "fallback_label": "Database summary.",
+            "fallback_text": db_fallback,
+            "fresh": True,
+            "persisted": False,
+            "duration_ms": round((time.monotonic() - t0) * 1000.0, 1),
+            "prompt_eval_count": prompt_eval,
+            "eval_count": eval_cnt,
+            "done_reason": done_reason,
+            "mismatch_warning": None,
+        }
+
+    try:
+        with httpx.Client(timeout=httpx.Timeout(eff_timeout, connect=3.0)) as client:
+            resp = client.post(f"{base}/api/chat", json=payload)
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 1)
+        if resp.status_code != 200:
+            return _err_resp("error", f"Ollama returned HTTP {resp.status_code}")
+
+        body = resp.json()
+        raw_content = str(((body.get("message") or {}).get("content")) or "")
+        done_reason = body.get("done_reason")
+        prompt_eval = body.get("prompt_eval_count")
+        eval_cnt = body.get("eval_count")
+        clean_text, had_think_tag = _strip_qwen_reasoning(raw_content)
+        truncated_cot = (done_reason == "length") and not had_think_tag and raw_content.lstrip().startswith(("Okay,", "We are ", "Let's ", "First,", "Wait,", "The metadata"))
+        if clean_text and not had_think_tag and not truncated_cot and (clean_text[0].islower() or re.match(r"^\d+\s+distinct\b", clean_text)):
+            clean_text = f"{assistant_prefix} {clean_text}"
+        if not clean_text or truncated_cot:
+            msg = (
+                "Model hit output limit before finishing final plain English sentence (Ollama qwen3:4b template emitted reasoning despite think=false); showing Database summary."
+                if truncated_cot
+                else "Ollama returned empty explanation text; showing Database summary."
+            )
+            return _err_resp(
+                "incomplete" if truncated_cot else "error",
+                msg,
+                text=clean_text or None,
+                prompt_eval=prompt_eval,
+                eval_cnt=eval_cnt,
+                done_reason=done_reason,
+            )
+
+        mismatch = _detect_coverage_mismatch(clean_text, facts)
+        return {
+            "status": "ok",
+            "model": model,
+            "text": clean_text,
+            "error": None,
+            "fallback_label": None,
+            "fallback_text": None,
+            "fresh": True,
+            "persisted": False,
+            "duration_ms": elapsed_ms,
+            "prompt_eval_count": prompt_eval,
+            "eval_count": eval_cnt,
+            "done_reason": done_reason,
+            "mismatch_warning": mismatch,
+        }
+    except httpx.TimeoutException as exc:
+        return _err_resp(
+            "timeout",
+            f"Ollama timeout after {eff_timeout:.0f}s ({type(exc).__name__}); showing Database summary.",
+        )
+    except (httpx.TransportError, ValueError) as exc:
+        return _err_resp(
+            "unavailable",
+            f"Local Ollama unavailable: {type(exc).__name__}; showing Database summary.",
+        )

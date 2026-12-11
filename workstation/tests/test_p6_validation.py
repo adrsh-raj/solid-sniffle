@@ -152,6 +152,23 @@ class P6ValidationTests(unittest.TestCase):
         # Global trial registry recorded BOTH WF grid evaluations AND stability grid scans
         self.assertGreaterEqual(tr_reg["total_attempts"], 10)
 
+    def test_monte_carlo_drawdown_includes_initial_capital(self):
+        # Constant losses make every bootstrap path identical.
+        result = run_monte_carlo([-0.1] * 10, n_sims=3, ruin_drawdown_threshold=0.63)
+        stats = result["block_bootstrap"]
+        self.assertAlmostEqual(stats["p50_max_drawdown"], 1 - 0.9 ** 10, places=6)
+        self.assertEqual(stats["p50_recovery_bars"], 10)
+        self.assertEqual(stats["ruin_probability"], 1.0)
+
+        wipeout = run_monte_carlo([-1.0] * 10, n_sims=3)["block_bootstrap"]
+        self.assertEqual(wipeout["p95_max_drawdown"], 1.0)
+
+    def test_reshuffling_currency_pnls_preserves_total_cash_loss(self):
+        result = run_monte_carlo([0.0] * 10, capital=1000, trade_pnls=[-100] * 3,
+                                 n_sims=3, ruin_drawdown_threshold=0.29)
+        self.assertEqual(result["trade_reshuffle"]["p95_max_drawdown"], 0.3)
+        self.assertEqual(result["trade_reshuffle"]["ruin_probability"], 1.0)
+
     def test_monte_carlo_placebo_cost_stress_and_multi_seed_null(self):
         rng = np.random.default_rng(31)
         rets = rng.normal(0.0005, 0.012, size=140)

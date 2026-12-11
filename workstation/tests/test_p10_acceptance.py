@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -17,6 +18,8 @@ from playwright.sync_api import sync_playwright
 
 ROOT_DIR = Path(__file__).resolve().parents[2]
 EVIDENCE_DIR = ROOT_DIR / "docs/evidence/P10"
+# Without a system browser, Playwright uses its managed Chromium install.
+BROWSER_PATH = shutil.which("google-chrome") or shutil.which("chromium")
 
 
 def _free_port() -> int:
@@ -31,8 +34,7 @@ def _start_server(quantdesk_home: str, port: int) -> subprocess.Popen:
         [sys.executable, "-m", "uvicorn", "workstation.api:app", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(ROOT_DIR),
         env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
+        stdout=subprocess.DEVNULL,
         text=True,
     )
     for _ in range(40):
@@ -43,6 +45,7 @@ def _start_server(quantdesk_home: str, port: int) -> subprocess.Popen:
         except (urllib.error.URLError, OSError):
             time.sleep(0.25)
     proc.terminate()
+    proc.wait(timeout=10)
     raise RuntimeError("Uvicorn server did not become ready")
 
 
@@ -82,7 +85,7 @@ class P10AcceptanceTests(unittest.TestCase):
                 base1 = f"http://127.0.0.1:{port1}"
                 with sync_playwright() as p:
                     browser = p.chromium.launch(
-                        executable_path="/usr/bin/google-chrome",
+                        executable_path=BROWSER_PATH,
                         headless=True,
                         args=["--no-sandbox"],
                     )
@@ -244,7 +247,7 @@ class P10AcceptanceTests(unittest.TestCase):
 
                 # Reproducibility check via live browser reload & re-run
                 with sync_playwright() as p:
-                    browser = p.chromium.launch(executable_path="/usr/bin/google-chrome", headless=True, args=["--no-sandbox"])
+                    browser = p.chromium.launch(executable_path=BROWSER_PATH, headless=True, args=["--no-sandbox"])
                     page = browser.new_page(viewport={"width": 1280, "height": 800})
                     page.goto(base2, wait_until="networkidle")
                     page.get_by_role("button", name=re.compile(r"^Saved Layouts \(1\)")).wait_for(timeout=8000)

@@ -16,7 +16,9 @@ import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
+from html.parser import HTMLParser
 from pathlib import Path
+import re
 from typing import Any
 from urllib.parse import quote, unquote, urlsplit
 from zoneinfo import ZoneInfo
@@ -2121,6 +2123,286 @@ def sync_nse_daily_cash_activity(*, root: Path | None = None) -> dict[str, Any]:
         "daily_rows": daily_cnt,
         "latest_actual_obs": latest_d,
         "error": err_reason or None,
+    }
+
+
+class _NSDLArchiveTableParser(HTMLParser):
+    """Extract tables and ASP.NET hidden form inputs cleanly via stdlib HTMLParser."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.tables: list[list[list[str]]] = []
+        self._table_stack: list[list[list[str]]] = []
+        self._row_stack: list[list[str]] = []
+        self._cur_cell: list[str] | None = None
+        self.hiddens: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        d = dict(attrs)
+        if tag == "table":
+            self._table_stack.append([])
+        elif tag == "tr" and self._table_stack:
+            self._row_stack.append([])
+        elif tag in ("td", "th") and self._row_stack:
+            self._cur_cell = []
+        elif tag == "input" and str(d.get("type") or "").lower() == "hidden":
+            name = d.get("name") or d.get("id")
+            if name:
+                self.hiddens[name] = str(d.get("value") or "")
+
+    def handle_data(self, data: str) -> None:
+        if self._cur_cell is not None:
+            self._cur_cell.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in ("td", "th") and self._cur_cell is not None:
+            if self._row_stack:
+                self._row_stack[-1].append(" ".join("".join(self._cur_cell).split()))
+            self._cur_cell = None
+        elif tag == "tr" and self._row_stack:
+            rw = self._row_stack.pop()
+            if any(rw) and self._table_stack:
+                self._table_stack[-1].append(rw)
+        elif tag == "table" and self._table_stack:
+            tb = self._table_stack.pop()
+            if tb:
+                self.tables.append(tb)
+
+
+def _parse_nsdl_accounting_float(raw: Any) -> float:
+    s = str(raw or "").strip().replace(",", "")
+    if not s:
+        raise ValueError("Empty NSDL numeric cell")
+    if s.startswith("(") and s.endswith(")"):
+        val = -float(s[1:-1].strip())
+    else:
+        val = float(s)
+    if not math.isfinite(val):
+        raise ValueError(f"Non-finite NSDL number: {raw!r}")
+    return val
+
+
+def parse_nsdl_fpi_daily_cash_html(
+    html_text: str,
+    *,
+    fetched_at: str | None = None,
+    raw_sha256: str | None = None,
+    source_url: str = "https://www.fpi.nsdl.co.in/web/Reports/Archive.aspx",
+) -> list[dict[str, Any]]:
+    """Parse ONLY NSDL daily FPI Equity (Stock Exchange) cash flows in INR crore; excludes Debt, MF, Primary & Derivatives OI."""
+    parser = _NSDLArchiveTableParser()
+    parser.feed(html_text)
+    now_iso = fetched_at or datetime.now(UTC).isoformat()
+    file_sha = raw_sha256 or hashlib.sha256(html_text.encode("utf-8")).hexdigest()
+
+    cash_table: list[list[str]] | None = None
+    for tbl in parser.tables:
+        head_blob = " ".join(" ".join(rw) for rw in tbl[:5])
+        if "Reporting Date" in head_blob and "Net Investment" in head_blob and "No. of Contracts" not in head_blob:
+            if "Rs Crore" not in head_blob and "Rs. Crore" not in head_blob:
+                raise ValueError("NSDL FPI table missing expected INR Crore unit header")
+            cash_table = tbl
+            break
+
+    if cash_table is None:
+        raise ValueError("NSDL FPI daily cash table not found in HTML response")
+
+    rows: list[dict[str, Any]] = []
+    seen_dates: set[str] = set()
+    for rw in cash_table:
+        if len(rw) < 6:
+            continue
+        raw_date = rw[0].strip()
+        if not re.match(r"^\d{2}-[A-Za-z]{3}-\d{4}$", raw_date):
+            continue
+        asset_class = rw[1].strip().lower()
+        route = rw[2].strip().lower()
+        if asset_class != "equity" or route != "stock exchange":
+            continue
+
+        dt_iso = datetime.strptime(raw_date, "%d-%b-%Y").date().isoformat()
+        if dt_iso in seen_dates:
+            raise ValueError(f"Duplicate NSDL Equity Stock Exchange date in report: {dt_iso}")
+        seen_dates.add(dt_iso)
+
+        buy_cr = _parse_nsdl_accounting_float(rw[3])
+        sell_cr = _parse_nsdl_accounting_float(rw[4])
+        net_cr = _parse_nsdl_accounting_float(rw[5])
+        if abs((buy_cr - sell_cr) - net_cr) > 0.1:
+            raise ValueError(
+                f"NSDL arithmetic mismatch on {dt_iso}: {buy_cr} - {sell_cr} != {net_cr}"
+            )
+
+        # Deterministic vintage tied to canonical observation content so live HTML ViewState churn does not duplicate unchanged days.
+        obs_key_sha = hashlib.sha256(
+            json.dumps(
+                {
+                    "session_date": dt_iso,
+                    "venue_scope": "NSDL_FPI",
+                    "investor_category": "FPI",
+                    "gross_buy_cr": round(buy_cr, 2),
+                    "gross_sell_cr": round(sell_cr, 2),
+                    "net_cr": round(net_cr, 2),
+                    "source": "nsdl_fpi_daily_archive",
+                },
+                sort_keys=True,
+            ).encode("utf-8")
+        ).hexdigest()
+
+        avail = f"{dt_iso}T18:30:00+05:30"
+        rows.append({
+            "session_date": dt_iso,
+            "venue_scope": "NSDL_FPI",
+            "investor_category": "FPI",
+            "gross_buy_cr": round(buy_cr, 2),
+            "gross_sell_cr": round(sell_cr, 2),
+            "net_cr": round(net_cr, 2),
+            "currency": "INR",
+            "scale": "crore",
+            "frequency": "daily",
+            "provisional_status": "final",
+            "source": "nsdl_fpi_daily_archive",
+            "release_evidence": f"nsdl_fpi_daily_archive_reporting_date ({source_url})",
+            "published_at": avail,
+            "available_at": avail,
+            "fetched_at": now_iso,
+            "first_seen_at": now_iso,
+            "raw_sha256": file_sha,
+            "vintage_id": f"nsdl_fpi_{obs_key_sha[:12]}",
+            "quality_disposition": "VALID",
+        })
+
+    if not rows:
+        raise ValueError("NSDL FPI daily cash table contained 0 valid Equity Stock Exchange rows")
+    return sorted(rows, key=lambda r: r["session_date"])
+
+
+def sync_nsdl_fpi_daily_archive(
+    month_end_date: str = "30-Oct-2026",
+    *,
+    html_override: str | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Fetch & idempotently ingest verified daily NSDL FPI Equity Stock Exchange cash flows into venue_scope='NSDL_FPI'."""
+    from .store import record_data_revision
+
+    archive_url = "https://www.fpi.nsdl.co.in/web/Reports/Archive.aspx"
+    now_iso = datetime.now(UTC).isoformat()
+
+    if html_override is not None:
+        raw_html = html_override
+        raw_bytes = raw_html.encode("utf-8")
+    else:
+        hdr = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"}
+        with httpx.Client(timeout=25.0, follow_redirects=True, headers=hdr) as client:
+            r_get = client.get(archive_url)
+            if r_get.status_code != 200 or not r_get.text.strip():
+                return {
+                    "status": "FAILED",
+                    "source_url": archive_url,
+                    "error": f"NSDL Archive GET HTTP {r_get.status_code}",
+                    "rows_parsed": 0,
+                    "inserted": 0,
+                }
+            gp = _NSDLArchiveTableParser()
+            gp.feed(r_get.text)
+            form_data = {
+                **gp.hiddens,
+                "__EVENTTARGET": "btnSubmit1",
+                "__EVENTARGUMENT": "",
+                "txtDate": month_end_date,
+                "hdnDate": month_end_date,
+            }
+            r_post = client.post(archive_url, data=form_data, headers={**hdr, "Referer": archive_url})
+            if r_post.status_code != 200 or not r_post.text.strip():
+                return {
+                    "status": "FAILED",
+                    "source_url": archive_url,
+                    "error": f"NSDL Archive POST ({month_end_date}) HTTP {r_post.status_code}",
+                    "rows_parsed": 0,
+                    "inserted": 0,
+                }
+            raw_html = r_post.text
+            raw_bytes = r_post.content
+        mroot = market_root(root)
+        safe_tag = re.sub(r"[^0-9A-Za-z_-]+", "_", month_end_date)
+        (mroot / "raw" / "nse" / f"nsdl_fpi_archive_{safe_tag}.html").write_bytes(raw_bytes)
+
+    raw_sha = digest_bytes(raw_bytes)
+    parsed_rows = parse_nsdl_fpi_daily_cash_html(
+        raw_html,
+        fetched_at=now_iso,
+        raw_sha256=raw_sha,
+        source_url=archive_url,
+    )
+
+    inserted = 0
+    skipped_existing = 0
+    with connect(root) as db:
+        before_tot = int(db.execute("SELECT count(*) FROM fii_dii_cash_flows WHERE frequency = 'daily'").fetchone()[0])
+        existing_nsdl = {
+            (str(r[0]), str(r[1]), str(r[2]), str(r[3]), str(r[4]))
+            for r in db.execute(
+                """
+                SELECT session_date, venue_scope, investor_category, frequency, vintage_id
+                FROM fii_dii_cash_flows
+                WHERE venue_scope = 'NSDL_FPI' AND source = 'nsdl_fpi_daily_archive' AND frequency = 'daily'
+                """
+            ).fetchall()
+        }
+        new_rows = [
+            r
+            for r in parsed_rows
+            if (r["session_date"], r["venue_scope"], r["investor_category"], r["frequency"], r["vintage_id"]) not in existing_nsdl
+        ]
+        skipped_existing = len(parsed_rows) - len(new_rows)
+        if new_rows:
+            db.execute("BEGIN TRANSACTION")
+            try:
+                ingest_fii_dii_cash_report(new_rows, require_both_fii_dii=False, db=db, root=root)
+                rebuild_auxiliary_capabilities(db=db, root=root)
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+            after_tot = int(db.execute("SELECT count(*) FROM fii_dii_cash_flows WHERE frequency = 'daily'").fetchone()[0])
+            inserted = max(0, after_tot - before_tot)
+        else:
+            after_tot = before_tot
+
+        nse_only_cnt = int(
+            db.execute("SELECT count(*) FROM fii_dii_cash_flows WHERE venue_scope = 'NSE_ONLY' AND frequency = 'daily'").fetchone()[0]
+        )
+        nsdl_cnt = int(
+            db.execute("SELECT count(*) FROM fii_dii_cash_flows WHERE venue_scope = 'NSDL_FPI' AND frequency = 'daily'").fetchone()[0]
+        )
+
+    if inserted > 0:
+        from .store import record_data_revision
+
+        record_data_revision(
+            "fii_dii_cash",
+            "nsdl_fpi_daily_archive_pilot",
+            {"month_end": month_end_date, "inserted": inserted},
+            root=root,
+        )
+
+    return {
+        "status": "OK",
+        "source_url": archive_url,
+        "month_end_requested": month_end_date,
+        "venue_scope": "NSDL_FPI",
+        "rows_parsed": len(parsed_rows),
+        "inserted": inserted,
+        "skipped_existing": skipped_existing,
+        "before_total_daily_rows": before_tot,
+        "after_total_daily_rows": after_tot,
+        "nse_only_rows_preserved": nse_only_cnt,
+        "nsdl_fpi_daily_rows_total": nsdl_cnt,
+        "date_min": parsed_rows[0]["session_date"],
+        "date_max": parsed_rows[-1]["session_date"],
+        "selling_days_parsed": sum(1 for r in parsed_rows if float(r["net_cr"]) < 0),
+        "sample_rows": parsed_rows[:3],
     }
 
 

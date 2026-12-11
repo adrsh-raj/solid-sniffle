@@ -11,6 +11,11 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 
 from .. import data
+from .ask_quantdesk import (
+    ask_quantdesk,
+    explain_ask_result_with_qwen,
+    resolve_cached_ask_result,
+)
 from .downloader import (
     control_download_job,
     get_download_job,
@@ -582,6 +587,42 @@ def market_fii_cash_coverage_explain_endpoint():
     explanation = explain_fii_cash_coverage_with_qwen(coverage)
     return {
         "coverage": coverage,
+        "explanation": explanation,
+    }
+
+
+class AskQuantDeskRequest(BaseModel):
+    question: str = Field(..., min_length=1, max_length=500)
+
+
+class AskQuantDeskExplainRequest(BaseModel):
+    result_id: str | None = None
+    ask_result: dict[str, Any] | None = None
+
+
+@router.post("/market/ask")
+def market_ask_quantdesk_endpoint(req: AskQuantDeskRequest):
+    """Read-only intent-routed research Q&A (daily FII coverage + Nifty 50 next-session decline after FII selling)."""
+    q = req.question.strip()
+    if not q:
+        raise HTTPException(422, "Question cannot be empty.")
+    try:
+        with data.database() as db:
+            return ask_quantdesk(q, db=db, root=data.ROOT)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/market/ask/explain")
+def market_ask_quantdesk_explain_endpoint(req: AskQuantDeskExplainRequest):
+    """Explain an exact displayed Ask QuantDesk result with local Ollama qwen3:4b (DuckDB remains closed)."""
+    resolved = resolve_cached_ask_result(req.result_id, req.ask_result)
+    if resolved is None:
+        raise HTTPException(404, "Verified Ask QuantDesk result not found or expired; submit Ask again.")
+    explanation = explain_ask_result_with_qwen(resolved)
+    return {
+        "result_id": resolved.get("result_id"),
+        "evidence_sha256": resolved.get("evidence_sha256"),
         "explanation": explanation,
     }
 

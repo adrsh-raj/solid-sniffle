@@ -1041,6 +1041,14 @@ export function DataRegistryPanel({
   const [fiiCoverage, setFiiCoverage] = useState<any>(null);
   const [qwenExplain, setQwenExplain] = useState<any>(null);
   const [qwenLoading, setQwenLoading] = useState(false);
+  const [askInput, setAskInput] = useState("");
+  const [askLoading, setAskLoading] = useState(false);
+  const [askError, setAskError] = useState("");
+  const [askResult, setAskResult] = useState<any>(null);
+  const [askExplain, setAskExplain] = useState<any>(null);
+  const [askExplainLoading, setAskExplainLoading] = useState(false);
+  const askSeqRef = useRef(0);
+  const askExplainSeqRef = useRef(0);
   const zipInputRef = useRef<HTMLInputElement>(null);
 
   async function refreshInventory() {
@@ -1138,6 +1146,84 @@ export function DataRegistryPanel({
       });
     } finally {
       setQwenLoading(false);
+    }
+  }
+
+  async function submitAskQuestion(overrideQuestion?: string) {
+    const qText = (overrideQuestion !== undefined ? overrideQuestion : askInput).trim();
+    if (overrideQuestion !== undefined) {
+      setAskInput(overrideQuestion);
+    }
+    if (!qText) {
+      setAskError("Please enter a question or click one of the example questions.");
+      return;
+    }
+    const seq = ++askSeqRef.current;
+    askExplainSeqRef.current += 1;
+    setAskError("");
+    setAskLoading(true);
+    setAskExplainLoading(false);
+    setAskExplain(null);
+    setAskResult(null);
+    try {
+      const res = await api<any>("market/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: qText }),
+      });
+      if (seq !== askSeqRef.current) return;
+      setAskResult(res);
+    } catch (e) {
+      if (seq !== askSeqRef.current) return;
+      setAskError(`Ask request failed: ${String(e)}`);
+    } finally {
+      if (seq === askSeqRef.current) {
+        setAskLoading(false);
+      }
+    }
+  }
+
+  async function explainAskResultWithQwen() {
+    if (!askResult || !askResult.result_id) return;
+    const targetAskSeq = askSeqRef.current;
+    const targetResultId = askResult.result_id;
+    const targetSnapshot = askResult;
+    const expSeq = ++askExplainSeqRef.current;
+    setAskExplainLoading(true);
+    try {
+      const res = await api<any>("market/ask/explain", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ result_id: targetResultId, ask_result: targetSnapshot }),
+      });
+      if (targetAskSeq !== askSeqRef.current || expSeq !== askExplainSeqRef.current) return;
+      const exp = res?.explanation || {
+        status: "error",
+        used_qwen: false,
+        fallback_label: "Database summary.",
+        fallback_text: targetSnapshot.database_summary || targetSnapshot.answer,
+        error: "Empty explanation response from backend.",
+      };
+      setAskExplain({ ...exp, bound_result_id: targetResultId });
+    } catch (e) {
+      if (targetAskSeq !== askSeqRef.current || expSeq !== askExplainSeqRef.current) return;
+      setAskExplain({
+        result_id: targetResultId,
+        bound_result_id: targetResultId,
+        status: "unavailable",
+        used_qwen: false,
+        model: "qwen3:4b",
+        text: null,
+        fallback_label: "Database summary.",
+        fallback_text: targetSnapshot.database_summary || targetSnapshot.answer,
+        error: `Explain request failed (${String(e)}); showing Database summary.`,
+        fresh: true,
+        persisted: false,
+      });
+    } finally {
+      if (expSeq === askExplainSeqRef.current) {
+        setAskExplainLoading(false);
+      }
     }
   }
 
@@ -1401,6 +1487,288 @@ export function DataRegistryPanel({
                 >
                   {qwenExplain.text}
                 </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* Ask QuantDesk: Read-Only Research Q&A (Tool A + Tool B) with Grounded Optional Qwen Explainer */}
+        <div className="panel-card" style={{ marginTop: 8, background: "#070c11" }} data-testid="f8-ask-quantdesk-card">
+          <div className="row-between">
+            <div>
+              <strong>Ask QuantDesk</strong>
+              <small style={{ display: "block", color: "#94a3b8" }}>
+                Verified read-only research Q&amp;A across daily FII cash history and Nifty 50 Index next-session behavior after FII net selling (English or Hinglish).
+              </small>
+            </div>
+            <div className="row-gap">
+              <span className="badge badge-cyan">READ-ONLY SQL · PYTHON</span>
+              {askResult?.intent && askResult.intent !== "unsupported" && (
+                <span className="badge badge-green" data-testid="ask-intent-badge">
+                  {askResult.intent === "daily_fii_coverage" ? "TOOL A · COVERAGE" : "TOOL B · EVENT STUDY"}
+                </span>
+              )}
+            </div>
+          </div>
+
+          <form
+            style={{ display: "flex", gap: 6, marginTop: 8, alignItems: "center" }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitAskQuestion();
+            }}
+          >
+            <label htmlFor="ask-quantdesk-input" style={{ fontSize: 11, color: "#94a3b8", whiteSpace: "nowrap" }}>
+              Question
+            </label>
+            <input
+              id="ask-quantdesk-input"
+              data-testid="ask-quantdesk-input"
+              type="text"
+              style={{ flex: 1 }}
+              value={askInput}
+              placeholder="Ask in English or Hinglish, e.g. FII data kab tak hai?"
+              onChange={(e) => {
+                setAskInput(e.target.value);
+                if (askError) setAskError("");
+              }}
+            />
+            <button
+              type="submit"
+              className="btn-primary"
+              data-testid="ask-quantdesk-submit"
+            >
+              {askLoading ? "Ask (Updating...)" : "Ask"}
+            </button>
+          </form>
+
+          <div className="row-gap" style={{ marginTop: 6, flexWrap: "wrap" }}>
+            <small style={{ color: "#94a3b8" }}>Examples:</small>
+            <button
+              type="button"
+              className="btn-xs"
+              data-testid="ask-example-coverage"
+              onClick={() => submitAskQuestion("How much daily FII cash-flow history do I have?")}
+            >
+              How much daily FII cash-flow history do I have?
+            </button>
+            <button
+              type="button"
+              className="btn-xs"
+              data-testid="ask-example-nifty-decline"
+              onClick={() => submitAskQuestion("After FII net selling, how often did Nifty 50 fall the next trading day?")}
+            >
+              After FII net selling, how often did Nifty 50 fall the next trading day?
+            </button>
+          </div>
+
+          {askLoading && (
+            <small className="mono" style={{ display: "block", marginTop: 8, color: "#38bdf8" }} data-testid="ask-quantdesk-loading">
+              Running read-only database check...
+            </small>
+          )}
+
+          {askError && (
+            <div className="warn-banner" style={{ marginTop: 8 }} data-testid="ask-quantdesk-error">
+              {askError}
+            </div>
+          )}
+
+          {askResult && (
+            <div
+              className="panel-card"
+              data-testid="ask-quantdesk-result"
+              style={{ marginTop: 8, padding: 10, background: "#0b131c", borderColor: "#334155" }}
+            >
+              <div className="row-between">
+                <div className="mono" data-testid="ask-direct-answer" style={{ color: "#f8fafc", fontWeight: 700, fontSize: 12.5 }}>
+                  {askResult.answer}
+                </div>
+                <span
+                  className={`badge ${askResult.status === "ok" ? "badge-green" : askResult.status === "insufficient_data" ? "badge-amber" : "badge-red"}`}
+                  data-testid="ask-status-badge"
+                >
+                  {String(askResult.status || "error").toUpperCase()}
+                </span>
+              </div>
+
+              {askResult.intent === "unsupported" ? (
+                <div style={{ marginTop: 8 }}>
+                  <small style={{ display: "block", color: "#94a3b8", marginBottom: 4 }}>
+                    Supported questions you can click:
+                  </small>
+                  <div className="row-gap" style={{ flexWrap: "wrap" }}>
+                    {(askResult.supported_examples || []).map((ex: string, idx: number) => (
+                      <button
+                        key={ex}
+                        type="button"
+                        className="btn-xs"
+                        data-testid={`ask-unsupported-example-${idx}`}
+                        onClick={() => submitAskQuestion(ex)}
+                      >
+                        {ex}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mono" style={{ marginTop: 6, color: "#94a3b8", fontSize: 11 }} data-testid="ask-queried-at">
+                    Queried at (IST): {askResult.queried_at_ist} IST
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <div className="kpi-strip" style={{ marginTop: 8 }}>
+                    <div className="kpi-box">
+                      <small>SOURCE / VENUE</small>
+                      <b data-testid="ask-source-meta" style={{ fontSize: 11.5, overflowWrap: "anywhere" }}>
+                        {askResult.intent === "daily_fii_coverage"
+                          ? ((askResult.source_metadata?.sources || []).join(" · ") || "None")
+                          : `${askResult.result?.venue_used || "None"}${askResult.source_metadata?.cash_sources?.length ? ` · ${askResult.source_metadata.cash_sources.join(", ")}` : ""}`}
+                      </b>
+                    </div>
+                    <div className="kpi-box">
+                      <small>OBSERVATION PERIOD</small>
+                      <b data-testid="ask-obs-period" style={{ fontSize: 11.5, overflowWrap: "anywhere" }}>
+                        {askResult.intent === "daily_fii_coverage"
+                          ? (askResult.result?.observation_period || "None")
+                          : (askResult.result?.usable_date_range || "None")}
+                      </b>
+                    </div>
+                    <div className="kpi-box">
+                      <small>
+                        {askResult.intent === "daily_fii_coverage"
+                          ? "SAMPLE SIZE"
+                          : askResult.result?.single_observation_warning
+                          ? "OUTCOME (SINGLE OBSERVATION)"
+                          : "SAMPLE SIZE & RATE"}
+                      </small>
+                      <b data-testid="ask-sample-size" style={{ fontSize: 11.5, overflowWrap: "anywhere" }}>
+                        {askResult.intent === "daily_fii_coverage"
+                          ? `${askResult.result?.distinct_dates_count ?? 0} date(s) / ${askResult.result?.eligible_rows_count ?? 0} rows`
+                          : askResult.result?.matched_selling_days > 0
+                          ? `${askResult.result.outcome_fraction} (${Number(askResult.result.observed_decline_rate_pct).toFixed(2)}%) · ${askResult.result.matched_selling_days} matched / ${askResult.result.total_selling_days} selling`
+                          : `0 matched / ${askResult.result?.total_selling_days ?? 0} selling (${askResult.result?.total_eligible_cash_sessions ?? 0} eligible)`}
+                      </b>
+                    </div>
+                    <div className="kpi-box">
+                      <small>
+                        {askResult.intent === "daily_fii_coverage" ? "LATEST TRADING DATE" : "INDEX SERIES"}
+                      </small>
+                      <b data-testid="ask-extra-metric" style={{ fontSize: 11.5, overflowWrap: "anywhere" }}>
+                        {askResult.intent === "daily_fii_coverage"
+                          ? (askResult.result?.latest_trading_date || "None")
+                          : `${askResult.result?.index_series?.instrument_id || "NSE_INDEX|Nifty 50"} (${askResult.result?.index_series?.available ? "1d OK" : "MISSING"})`}
+                      </b>
+                    </div>
+                    <div className="kpi-box">
+                      <small>QUERIED AT (IST)</small>
+                      <b data-testid="ask-queried-at" style={{ fontSize: 11.5, overflowWrap: "anywhere" }}>
+                        {askResult.queried_at_ist} IST
+                      </b>
+                    </div>
+                    <div className="kpi-box">
+                      <small>LAST SUCCESSFUL SYNC</small>
+                      <b data-testid="ask-last-sync" style={{ fontSize: 11.5 }}>
+                        {askResult.last_successful_sync_ist ? formatFeedDate(askResult.last_successful_sync_ist) : "Not recorded"}
+                      </b>
+                    </div>
+                  </div>
+
+                  {askResult.limitations?.length > 0 && (
+                    <div style={{ marginTop: 6 }} data-testid="ask-limitations">
+                      {askResult.limitations.map((lim: string, i: number) => (
+                        <small key={i} className="mono" style={{ display: "block", color: "#cbd5e1", fontSize: 11 }}>
+                          • {lim}
+                        </small>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="row-between" style={{ marginTop: 8, alignItems: "flex-start", gap: 8 }}>
+                    <details data-testid="ask-how-calculated" style={{ flex: 1 }}>
+                      <summary style={{ cursor: "pointer", fontSize: 11.5, color: "#94a3b8" }}>
+                        How this was calculated
+                      </summary>
+                      <div className="mono" style={{ marginTop: 6, fontSize: 11, color: "#cbd5e1" }}>
+                        <div>Formula: {askResult.calculation?.formula}</div>
+                        {askResult.intent === "daily_fii_coverage" ? (
+                          <>
+                            <div>Filters: {(askResult.calculation?.filters || []).join("; ")}</div>
+                            <div>Deduplication: {askResult.calculation?.deduplication}</div>
+                          </>
+                        ) : (
+                          <>
+                            <div>Selling rule: {askResult.calculation?.selling_rule}</div>
+                            <div>Decline rule: {askResult.calculation?.decline_rule}</div>
+                            <div>
+                              Venue: {askResult.result?.venue_used || "None"}
+                              {askResult.result?.venue_fallback_used ? " (fallback)" : ""} · Index series: {askResult.calculation?.index_series}
+                            </div>
+                            {askResult.result?.venue_fallback_note && (
+                              <div>Venue note: {askResult.result.venue_fallback_note}</div>
+                            )}
+                            <div>
+                              Matched: {askResult.result?.matched_selling_days ?? 0} (declines {askResult.result?.decline_count ?? 0}, flat {askResult.result?.flat_count ?? 0}, rise {askResult.result?.rise_count ?? 0}) · Unmatched: {askResult.result?.unmatched_selling_days ?? 0}
+                              {Object.keys(askResult.result?.unmatched_reasons || {}).length
+                                ? ` (${Object.entries(askResult.result.unmatched_reasons).map(([k, v]) => `${k}: ${v}`).join(", ")})`
+                                : ""}
+                              {askResult.result?.conflicted_excluded_sessions > 0
+                                ? ` · Conflicts excluded: ${askResult.result.conflicted_excluded_sessions}`
+                                : ""}
+                            </div>
+                            {askResult.result?.sample_pairs_preview?.[0] && (
+                              <div data-testid="ask-sample-pair-row">
+                                Sample pair: {askResult.result.sample_pairs_preview[0].selling_session} (FII net {askResult.result.sample_pairs_preview[0].fii_net_cr} Cr, Nifty close {askResult.result.sample_pairs_preview[0].nifty_close_t}) → {askResult.result.sample_pairs_preview[0].next_session} (Nifty close {askResult.result.sample_pairs_preview[0].nifty_close_next}, {askResult.result.sample_pairs_preview[0].outcome})
+                              </div>
+                            )}
+                            <div>Calendar rule: {askResult.calculation?.calendar_rule}</div>
+                          </>
+                        )}
+                      </div>
+                    </details>
+
+                    <button
+                      type="button"
+                      data-testid="ask-qwen-explain-btn"
+                      disabled={askExplainLoading || askLoading}
+                      onClick={explainAskResultWithQwen}
+                    >
+                      {askExplainLoading ? "Explaining with Qwen..." : "Explain with Qwen"}
+                    </button>
+                  </div>
+
+                  {askExplain && askExplain.bound_result_id === askResult.result_id && (
+                    <div
+                      className="panel-card"
+                      data-testid="ask-qwen-box"
+                      style={{ marginTop: 8, padding: 8, background: "#070c11", borderColor: "#334155" }}
+                    >
+                      <div className="row-between">
+                        <small className="mono" style={{ color: "#94a3b8" }}>
+                          {askExplain.used_qwen
+                            ? `Qwen (${askExplain.model || "qwen3:4b"} · Fresh · Grounded · ${askExplain.duration_ms ?? 0}ms${askExplain.eval_count != null ? ` · tokens=${askExplain.prompt_eval_count ?? 0}+${askExplain.eval_count}` : ""}${askExplain.done_reason ? ` · reason=${askExplain.done_reason}` : ""})`
+                            : `Deterministic Fallback · Not Model-Generated (${askExplain.duration_ms ?? 0}ms)`}
+                        </small>
+                        <span className={`badge ${askExplain.used_qwen ? "badge-cyan" : "badge-amber"}`}>
+                          {askExplain.used_qwen ? "QWEN SUMMARY" : "DATABASE SUMMARY"}
+                        </span>
+                      </div>
+                      {askExplain.error && (
+                        <small className="mono" style={{ display: "block", marginTop: 6, color: "#fbbf24" }} data-testid="ask-qwen-error">
+                          {askExplain.error}
+                        </small>
+                      )}
+                      {askExplain.used_qwen && askExplain.text ? (
+                        <div className="mono" data-testid="ask-qwen-text" style={{ marginTop: 6, color: "#e2e8f0", fontSize: 12 }}>
+                          {askExplain.text}
+                        </div>
+                      ) : (
+                        <div className="mono" data-testid="ask-fallback-summary" style={{ marginTop: 6, color: "#e2e8f0", fontSize: 12 }}>
+                          <strong>{askExplain.fallback_label || "Database summary."}</strong> {askExplain.fallback_text}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

@@ -483,7 +483,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                             type="button"
                             className={`btn-xs ${active ? "btn-primary" : ""}`}
                             data-testid={`company-match-${m.instrument_id}`}
-                            onClick={() => submitAskQuestion(askResult.question, { instrument_id: m.instrument_id })}
+                            onClick={() => { if (!active) submitAskQuestion(askResult.question, { instrument_id: m.instrument_id }); }}
                           >
                             {m.symbol} · {m.company_name} ({m.segment} · {m.local_bars_1d} bars)
                           </button>

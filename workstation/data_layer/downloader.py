@@ -6,6 +6,7 @@ import gzip
 import hashlib
 import io
 import json
+import math
 import shutil
 import sqlite3
 import subprocess
@@ -28,6 +29,7 @@ from src.quantdesk.data.credentials import access_token
 
 from .calendar import BUILTIN_CALENDARS
 from .flows import (
+    ingest_fii_dii_cash_report,
     parse_nse_fao_participant_oi,
     rebuild_auxiliary_capabilities,
     upsert_participant_positions,
@@ -198,6 +200,7 @@ def _fetch_upstox_chunk(
     c_end: date,
     *,
     raw_dir: Path,
+    bypass_cache: bool = False,
 ) -> tuple[str, list[list[Any]], str, int, str]:
     """Fetch one chunk with raw gzip archive caching. Returns (status, candles, sha256, nbytes, err)."""
     unit, interval, _ = _chunk_span_for_timeframe(timeframe)
@@ -205,7 +208,7 @@ def _fetch_upstox_chunk(
     cache_file = raw_dir / safe_key / timeframe / f"{c_start.isoformat()}_{c_end.isoformat()}.json.gz"
     cache_file.parent.mkdir(parents=True, exist_ok=True)
 
-    if cache_file.is_file() and cache_file.stat().st_size > 20:
+    if not bypass_cache and cache_file.is_file() and cache_file.stat().st_size > 20:
         try:
             raw_bytes = gzip.decompress(cache_file.read_bytes())
             payload = json.loads(raw_bytes)
@@ -694,6 +697,330 @@ def control_download_job(job_id: str, action: str, *, root: Path | None = None) 
     return get_download_job(job_id, root=root)
 
 
+def _target_session_end_ist(timeframe: str, now_ist: datetime | None = None) -> date:
+    cur_ist = now_ist or datetime.now(IST)
+    if timeframe in ("1d", "1wk"):
+        # NSE daily candle finalizes after ~15:45 IST; before 16:00 IST only <= yesterday is settled
+        return cur_ist.date() if (cur_ist.hour, cur_ist.minute) >= (16, 0) else (cur_ist.date() - timedelta(days=1))
+    return cur_ist.date()
+
+
+def _resolve_incremental_targets(
+    universe_timeframes: tuple[tuple[str, str], ...],
+    *,
+    include_cataloged: bool = True,
+    root: Path | None = None,
+) -> list[dict[str, str]]:
+    """Resolve unique (instrument_id, timeframe) targets cleanly without cross-symbol global max truncation."""
+    seen: set[tuple[str, str]] = set()
+    resolved: list[dict[str, str]] = []
+    for uni, tf in universe_timeframes:
+        for tgt in resolve_target_instruments(uni, root=root):
+            k = (str(tgt["instrument_id"]), tf)
+            if k not in seen:
+                seen.add(k)
+                resolved.append({**tgt, "timeframe": tf})
+
+    if include_cataloged:
+        tf_set = sorted({tf for _, tf in universe_timeframes})
+        with connect(root) as db:
+            ph = ",".join(["?"] * len(tf_set))
+            cat_rows = db.execute(
+                f"""
+                SELECT DISTINCT c.instrument_id, c.symbol, c.exchange, c.segment, c.adjustment, c.timeframe,
+                       coalesce(m.listing_date, '2016-01-01')
+                FROM market_bars_catalog c
+                LEFT JOIN instrument_master m ON m.internal_id = c.instrument_id
+                WHERE c.timeframe IN ({ph}) AND c.segment IN ('NSE_EQ', 'NSE_INDEX')
+                ORDER BY c.timeframe, c.symbol
+                """,
+                tf_set,
+            ).fetchall()
+        for iid, sym, exch, seg, adj, tf, ldate in cat_rows:
+            k = (str(iid), str(tf))
+            if k not in seen:
+                seen.add(k)
+                resolved.append({
+                    "instrument_id": str(iid),
+                    "symbol": str(sym),
+                    "exchange": str(exch or "NSE"),
+                    "segment": str(seg or "NSE_EQ"),
+                    "adjustment": str(adj or ("raw" if seg == "NSE_INDEX" else "vendor-adjusted")),
+                    "listing_date": str(ldate or "2016-01-01"),
+                    "timeframe": str(tf),
+                })
+    return resolved
+
+
+def sync_upstox_per_instrument_incremental(
+    *,
+    universe_timeframes: tuple[tuple[str, str], ...] = (("INDICES_ALL", "1d"), ("NIFTY200_WITH_SEED", "1d")),
+    targets_override: list[dict[str, str]] | None = None,
+    target_end: str | None = None,
+    overlap_days: int = 2,
+    force_refresh: bool = False,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Incrementally sync Upstox bars per (instrument_id, timeframe) using each pair's own last observation."""
+    mroot = market_root(root)
+    raw_dir = mroot / "raw" / "upstox"
+    targets = (
+        targets_override
+        if targets_override is not None
+        else _resolve_incremental_targets(universe_timeframes, include_cataloged=True, root=root)
+    )
+    if not targets:
+        return {
+            "status": "NEEDS_DATA",
+            "failure_kind": "no_targets",
+            "error": "No targets resolved for Upstox incremental sync.",
+            "target_end": target_end,
+            "instruments_checked": 0,
+            "instruments_updated": 0,
+            "instruments_skipped_current": 0,
+            "instruments_failed": 0,
+            "rows_added": 0,
+            "latest_actual_obs": None,
+            "min_instrument_obs": None,
+            "lagging_instruments": [],
+            "instrument_results": [],
+        }
+
+    with connect(root) as db:
+        per_inst_max: dict[tuple[str, str], str] = {
+            (str(r[0]), str(r[1])): str(r[2])[:10]
+            for r in db.execute(
+                "SELECT instrument_id, timeframe, max(end_date) FROM market_bars_catalog GROUP BY instrument_id, timeframe"
+            ).fetchall()
+            if r[2]
+        }
+        before_counts: dict[tuple[str, str], int] = {
+            (str(r[0]), str(r[1])): int(r[2] or 0)
+            for r in db.execute(
+                "SELECT instrument_id, timeframe, coalesce(sum(row_count), 0) FROM market_bars_catalog GROUP BY instrument_id, timeframe"
+            ).fetchall()
+        }
+
+    tok = access_token()
+    now_ist = datetime.now(IST)
+    if not tok:
+        all_obs = [per_inst_max.get((t["instrument_id"], t.get("timeframe", "1d"))) for t in targets]
+        non_empty = [x for x in all_obs if x]
+        return {
+            "status": "TOKEN_EXPIRED",
+            "failure_kind": "token_expired",
+            "error": "Upstox access token absent or expired. Refresh via results.py --save-token or UPSTOX_ACCESS_TOKEN.",
+            "target_end": target_end,
+            "instruments_checked": len(targets),
+            "instruments_updated": 0,
+            "instruments_skipped_current": 0,
+            "instruments_failed": len(targets),
+            "rows_added": 0,
+            "latest_actual_obs": max(non_empty) if non_empty else None,
+            "min_instrument_obs": min(non_empty) if len(non_empty) == len(targets) and non_empty else None,
+            "lagging_instruments": [],
+            "instrument_results": [
+                {
+                    "instrument_id": t["instrument_id"],
+                    "symbol": t["symbol"],
+                    "timeframe": t.get("timeframe", "1d"),
+                    "status": "TOKEN_EXPIRED",
+                    "failure_kind": "token_expired",
+                    "latest_actual_obs": per_inst_max.get((t["instrument_id"], t.get("timeframe", "1d"))),
+                    "rows_added": 0,
+                    "error": "Upstox access token absent",
+                }
+                for t in targets
+            ],
+        }
+
+    limiter = _AdaptiveRateLimiter(initial_gap_sec=0.18)
+    updated_cnt = 0
+    skipped_cnt = 0
+    failed_cnt = 0
+    total_rows_added = 0
+    inst_results: list[dict[str, Any]] = []
+    auth_error_msg = ""
+
+    with httpx.Client(timeout=25.0) as client:
+        for tgt in targets:
+            iid = str(tgt["instrument_id"])
+            sym = str(tgt["symbol"])
+            tf = str(tgt.get("timeframe") or "1d")
+            end_d = date.fromisoformat(target_end[:10]) if target_end else _target_session_end_ist(tf, now_ist)
+            end_str = end_d.isoformat()
+            prev_last = per_inst_max.get((iid, tf))
+            before_n = before_counts.get((iid, tf), 0)
+
+            # Skip redundant network fetch when this EXACT (instrument, timeframe) is already up to target_end (for daily/weekly)
+            if not force_refresh and prev_last and prev_last >= end_str and tf in ("1d", "1wk"):
+                skipped_cnt += 1
+                inst_results.append({
+                    "instrument_id": iid,
+                    "symbol": sym,
+                    "timeframe": tf,
+                    "status": "OK",
+                    "failure_kind": None,
+                    "latest_actual_obs": prev_last,
+                    "rows_added": 0,
+                    "error": None,
+                })
+                continue
+
+            floor_d = date(2022, 1, 1) if tf in ("1m", "5m", "15m", "30m", "1h") else date(2016, 1, 1)
+            if prev_last:
+                eff_start = max(floor_d, date.fromisoformat(prev_last) - timedelta(days=max(0, overlap_days)))
+            else:
+                # Fresh instrument: catch up trailing 45 calendar days quickly (full history uses bulk downloader)
+                eff_start = max(floor_d, end_d - timedelta(days=45))
+            if eff_start > end_d:
+                eff_start = end_d
+
+            chunks = build_date_chunks(eff_start, end_d, tf)
+            inst_rows: list[list[Any]] = []
+            inst_err = ""
+            for c_s, c_e in chunks:
+                st, candles, _, _, err = _fetch_upstox_chunk(
+                    client,
+                    limiter,
+                    tok,
+                    iid,
+                    tf,
+                    c_s,
+                    c_e,
+                    raw_dir=raw_dir,
+                    bypass_cache=True,
+                )
+                if st == "AUTH_ERROR":
+                    auth_error_msg = err or "HTTP 401/403 Upstox token expired"
+                    break
+                if st == "ERROR":
+                    inst_err = err or "Upstox chunk fetch error"
+                    continue
+                for c in candles:
+                    ts_str = str(c[0])
+                    avail_ts = (ts_str[:10] + "T15:35:00+05:30") if tf in ("1d", "1wk") else ts_str
+                    inst_rows.append([iid, sym, ts_str, c[1], c[2], c[3], c[4], c[5], c[6] if len(c) > 6 else 0, avail_ts])
+
+            if auth_error_msg:
+                failed_cnt += 1
+                inst_results.append({
+                    "instrument_id": iid,
+                    "symbol": sym,
+                    "timeframe": tf,
+                    "status": "TOKEN_EXPIRED",
+                    "failure_kind": "token_expired",
+                    "latest_actual_obs": prev_last,
+                    "rows_added": 0,
+                    "error": auth_error_msg,
+                })
+                break
+
+            if inst_rows:
+                df_inst = pd.DataFrame(
+                    inst_rows,
+                    columns=["instrument_id", "symbol", "timestamp", "open", "high", "low", "close", "volume", "oi", "available_at"],
+                )
+                quarantine_and_save_market_bars(
+                    df_inst,
+                    exchange=tgt.get("exchange", "NSE"),
+                    segment=tgt.get("segment", "NSE_EQ"),
+                    timeframe=tf,
+                    adjustment=tgt.get("adjustment", "vendor-adjusted"),
+                    source="upstox_v3_incremental",
+                    root=root,
+                )
+            with connect(root) as db:
+                row_after = db.execute(
+                    "SELECT max(end_date), coalesce(sum(row_count), 0) FROM market_bars_catalog WHERE instrument_id = ? AND timeframe = ?",
+                    [iid, tf],
+                ).fetchone()
+            new_last = str(row_after[0])[:10] if row_after and row_after[0] else prev_last
+            after_n = int(row_after[1] or 0) if row_after else before_n
+            delta_n = max(0, after_n - before_n)
+            total_rows_added += delta_n
+
+            if inst_err and not inst_rows:
+                failed_cnt += 1
+                st_lbl = "FAILED"
+                fkind = "provider_error"
+            else:
+                if delta_n > 0 or (new_last and new_last != prev_last):
+                    updated_cnt += 1
+                else:
+                    skipped_cnt += 1
+                st_lbl = "OK"
+                fkind = None
+            inst_results.append({
+                "instrument_id": iid,
+                "symbol": sym,
+                "timeframe": tf,
+                "status": st_lbl,
+                "failure_kind": fkind,
+                "latest_actual_obs": new_last,
+                "rows_added": delta_n,
+                "error": inst_err or None,
+            })
+
+    if auth_error_msg:
+        # Mark remaining unchecked instruments cleanly as TOKEN_EXPIRED without losing their existing obs date
+        checked_keys = {(r["instrument_id"], r["timeframe"]) for r in inst_results}
+        for tgt in targets:
+            k = (str(tgt["instrument_id"]), str(tgt.get("timeframe") or "1d"))
+            if k not in checked_keys:
+                inst_results.append({
+                    "instrument_id": k[0],
+                    "symbol": str(tgt["symbol"]),
+                    "timeframe": k[1],
+                    "status": "TOKEN_EXPIRED",
+                    "failure_kind": "token_expired",
+                    "latest_actual_obs": per_inst_max.get(k),
+                    "rows_added": 0,
+                    "error": auth_error_msg,
+                })
+        obs_vals = [r["latest_actual_obs"] for r in inst_results if r.get("latest_actual_obs")]
+        return {
+            "status": "TOKEN_EXPIRED",
+            "failure_kind": "token_expired",
+            "error": auth_error_msg,
+            "target_end": target_end or _target_session_end_ist(targets[0].get("timeframe", "1d"), now_ist).isoformat(),
+            "instruments_checked": len(targets),
+            "instruments_updated": updated_cnt,
+            "instruments_skipped_current": skipped_cnt,
+            "instruments_failed": len(targets) - updated_cnt - skipped_cnt,
+            "rows_added": total_rows_added,
+            "latest_actual_obs": max(obs_vals) if obs_vals else None,
+            "min_instrument_obs": min(obs_vals) if obs_vals else None,
+            "lagging_instruments": [],
+            "instrument_results": inst_results,
+        }
+
+    obs_vals = [r["latest_actual_obs"] for r in inst_results if r.get("latest_actual_obs")]
+    max_obs = max(obs_vals) if obs_vals else None
+    min_obs = min(obs_vals) if obs_vals else None
+    lagging = [
+        {"symbol": r["symbol"], "instrument_id": r["instrument_id"], "timeframe": r["timeframe"], "latest_actual_obs": r["latest_actual_obs"]}
+        for r in inst_results
+        if max_obs and (not r.get("latest_actual_obs") or str(r["latest_actual_obs"]) < max_obs)
+    ]
+    overall = "OK" if failed_cnt == 0 else ("PARTIAL" if (updated_cnt + skipped_cnt) > 0 else "FAILED")
+    return {
+        "status": overall,
+        "failure_kind": "provider_error" if failed_cnt > 0 else None,
+        "error": next((r["error"] for r in inst_results if r.get("error")), None),
+        "target_end": target_end or _target_session_end_ist(targets[0].get("timeframe", "1d"), now_ist).isoformat(),
+        "instruments_checked": len(targets),
+        "instruments_updated": updated_cnt,
+        "instruments_skipped_current": skipped_cnt,
+        "instruments_failed": failed_cnt,
+        "rows_added": total_rows_added,
+        "latest_actual_obs": max_obs,
+        "min_instrument_obs": min_obs,
+        "lagging_instruments": lagging[:25],
+        "instrument_results": inst_results,
+    }
+
+
 def import_legacy_market_replay_sqlite(
     sqlite_path: Path = Path("private-data/market-replay.sqlite"),
     *,
@@ -901,14 +1228,18 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
     macro_obs_rows: list[tuple[Any, ...]] = []
     market_bars_rows: list[list[Any]] = []
     stats: dict[str, int] = {}
+    fred_max_date: dict[str, str] = {}
+    latest_by_series: dict[str, str] = {}
+    provider_errors: dict[str, str] = {}
 
-    with httpx.Client(timeout=10.0, follow_redirects=True) as client:
+    with httpx.Client(timeout=12.0, follow_redirects=True) as client:
         for sym, (fred_id, src, sched_key) in fred_map.items():
             url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fred_id}&cosd=2016-01-01"
             sched = _MACRO_RELEASE_SCHEDULES[sched_key]
             try:
                 r = client.get(url, headers={"User-Agent": "QuantDesk/2.0"})
-                if r.status_code != 200:
+                if r.status_code != 200 or not r.text.strip():
+                    provider_errors[sym] = f"FRED {fred_id} HTTP {r.status_code}"
                     continue
                 (raw_macro / f"fred_{fred_id}.csv").write_bytes(r.content)
                 raw_sha = digest_bytes(r.content)
@@ -942,31 +1273,37 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
                         "VALID", None,
                     ))
                     market_bars_rows.append([f"MACRO|{sym}", sym, d_str + "T00:00:00+05:30", v, v, v, v, 0.0, 0.0, avail])
+                    if sym not in fred_max_date or d_str > fred_max_date[sym]:
+                        fred_max_date[sym] = d_str
+                    if sym not in latest_by_series or d_str > latest_by_series[sym]:
+                        latest_by_series[sym] = d_str
                     cnt += 1
                 stats[sym] = cnt
-            except (httpx.TransportError, ValueError):
+            except (httpx.TransportError, ValueError) as exc:
+                provider_errors[sym] = str(exc)
                 continue
 
-        # Yahoo official exchange futures/index series (and fallback if FRED times out)
+        # Yahoo official exchange futures/index series + recent post-FRED gap fill
         yh = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64)"}
         yahoo_targets = [
             ("GOLD", "GC=F", "Yahoo Finance COMEX Gold Continuous", "GOLD"),
             ("SILVER", "SI=F", "Yahoo Finance COMEX Silver Continuous", "SILVER"),
             ("DXY", "DX-Y.NYB", "Yahoo Finance ICE US Dollar Index", "DXY"),
+            ("USDINR", "INR=X", "Yahoo Finance USD/INR Spot Rate", "USDINR_YAHOO"),
+            ("BRENT", "BZ=F", "Yahoo Finance ICE Brent Crude Continuous", "BRENT"),
+            ("US10Y", "^TNX", "Yahoo Finance US 10Y Treasury Yield", "US10Y"),
         ]
-        if not stats.get("USDINR"):
-            yahoo_targets.append(("USDINR", "INR=X", "Yahoo Finance USD/INR Spot Rate", "USDINR_YAHOO"))
-        if not stats.get("BRENT"):
-            yahoo_targets.append(("BRENT", "BZ=F", "Yahoo Finance ICE Brent Crude Continuous", "BRENT"))
-        if not stats.get("US10Y"):
-            yahoo_targets.append(("US10Y", "^TNX", "Yahoo Finance US 10Y Treasury Yield", "US10Y"))
         for sym, y_sym, src, sched_key in yahoo_targets:
-            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(y_sym, safe='')}?range=10y&interval=1d"
+            min_date_cutoff = fred_max_date.get(sym, "")
+            rng = "1mo" if min_date_cutoff else "10y"
+            url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(y_sym, safe='')}?range={rng}&interval=1d"
             sched = _MACRO_RELEASE_SCHEDULES[sched_key]
             exch_tz = ZoneInfo(sched["tz"])
             try:
                 r = client.get(url, headers=yh)
-                if r.status_code != 200:
+                if r.status_code != 200 or not r.content.strip():
+                    if sym not in stats:
+                        provider_errors[sym] = f"Yahoo {y_sym} HTTP {r.status_code}"
                     continue
                 (raw_macro / f"yahoo_{sym.lower()}.json").write_bytes(r.content)
                 raw_sha = digest_bytes(r.content)
@@ -976,11 +1313,13 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
                 stamps = res.get("timestamp") or []
                 q = res["indicators"]["quote"][0]
                 opens, highs, lows, closes, vols = q["open"], q["high"], q["low"], q["close"], q["volume"]
-                cnt = 0
+                cnt = stats.get(sym, 0)
                 for t_ep, o, h, l, c, v in zip(stamps, opens, highs, lows, closes, vols):
                     if c is None or l is None or h is None or o is None or min(o, h, l, c) <= 0:
                         continue
                     d_str = datetime.fromtimestamp(int(t_ep), tz=UTC).astimezone(exch_tz).date().isoformat()
+                    if min_date_cutoff and d_str <= min_date_cutoff:
+                        continue
                     avail, settled = compute_macro_availability_ist(
                         d_str,
                         source_tz=sched["tz"],
@@ -1004,26 +1343,46 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
                         float(o), float(max(h, o, c)), float(min(l, o, c)), float(c),
                         float(v or 0.0), 0.0, avail,
                     ])
+                    if sym not in latest_by_series or d_str > latest_by_series[sym]:
+                        latest_by_series[sym] = d_str
                     cnt += 1
                 stats[sym] = cnt
-            except (httpx.TransportError, KeyError, ValueError):
+                provider_errors.pop(sym, None)
+            except (httpx.TransportError, KeyError, ValueError) as exc:
+                if sym not in stats:
+                    provider_errors[sym] = str(exc)
                 continue
 
+    inserted_obs = 0
     if macro_rows:
         with connect(root) as db:
+            before_obs_cnt = int(db.execute("SELECT count(*) FROM macro_observations").fetchone()[0])
+            existing_obs_vals = {
+                (str(r[0]), str(r[1]), str(r[2])): float(r[3])
+                for r in db.execute(
+                    "SELECT series_id, observation_date, source_id, value FROM macro_observations WHERE quality_disposition != 'REFERENCE_ONLY'"
+                ).fetchall()
+                if r[3] is not None
+            }
             db.execute("BEGIN TRANSACTION")
             try:
                 for row in macro_rows:
                     db.execute("INSERT OR REPLACE INTO macro_series VALUES (?, ?, ?, ?, ?)", list(row))
                 for mrow in macro_obs_rows:
+                    ek = (str(mrow[0]), str(mrow[1]), str(mrow[11]))
+                    prev_v = existing_obs_vals.get(ek)
+                    if prev_v is not None and abs(prev_v - float(mrow[5])) <= 1e-9:
+                        continue
                     db.execute(
                         "INSERT OR IGNORE INTO macro_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         list(mrow),
                     )
+                    existing_obs_vals[ek] = float(mrow[5])
                 db.execute("COMMIT")
             except Exception:
                 db.execute("ROLLBACK")
                 raise
+            inserted_obs = max(0, int(db.execute("SELECT count(*) FROM macro_observations").fetchone()[0]) - before_obs_cnt)
         df_m = pd.DataFrame(market_bars_rows, columns=["instrument_id", "symbol", "timestamp", "open", "high", "low", "close", "volume", "oi", "available_at"])
         quarantine_and_save_market_bars(
             df_m, exchange="GLOBAL", segment="MACRO", timeframe="1d", adjustment="raw", source="fred+yahoo_macro", root=root
@@ -1046,7 +1405,12 @@ def sync_macro_and_cross_asset_series(*, root: Path | None = None) -> dict[str, 
                 "INSERT OR REPLACE INTO dataset_capabilities VALUES ('macro', 'AVAILABLE', ?, ?, ?, ?, 'VERIFIED', ?)",
                 [json.dumps(cap_info), now_iso, dates_all[0], dates_all[-1], now_iso],
             )
-    return {"series_counts": stats}
+    return {
+        "series_counts": stats,
+        "latest_by_series": latest_by_series,
+        "inserted_obs_rows": inserted_obs,
+        "errors": provider_errors,
+    }
 
 
 def repair_legacy_macro_timestamps(
@@ -1185,15 +1549,27 @@ def repair_legacy_macro_timestamps(
 def sync_nse_aux_archives_and_reconcile(
     *,
     sample_dates: list[str] | None = None,
+    lookback_sessions: int = 10,
     root: Path | None = None,
 ) -> dict[str, Any]:
     """Ingest real NSE Delivery %, FO BhavCopy OI, Participant FII/DII flows, and reconcile Upstox vs NSE CM close prices."""
     mroot = market_root(root)
     raw_nse = mroot / "raw" / "nse"
-    now_iso = datetime.now(UTC).isoformat()
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.isoformat()
+    now_ist = now_dt.astimezone(IST)
+    max_nse_d = now_ist.date() if now_ist.hour >= 18 else (now_ist.date() - timedelta(days=1))
 
-    # Determine recent NSE verified dates (latest 30 trading sessions in catalog or explicit dates)
+    # Determine candidate recent NSE sessions independently of Upstox (plus recent catalog dates)
     if sample_dates is None:
+        wd_candidates: set[str] = set()
+        cur_d = max_nse_d
+        days_back = max(20, int(lookback_sessions) * 2)
+        for _ in range(days_back + 7):
+            if cur_d.weekday() < 5:
+                wd_candidates.add(cur_d.isoformat())
+            cur_d -= timedelta(days=1)
+
         with connect(root) as db:
             paths = [
                 r[0]
@@ -1203,18 +1579,29 @@ def sync_nse_aux_archives_and_reconcile(
         if paths:
             con = duckdb.connect(":memory:")
             try:
-                dts = con.execute("SELECT DISTINCT CAST(timestamp AS DATE) AS d FROM read_parquet(?) WHERE symbol='NIFTY50_IDX' ORDER BY d DESC LIMIT 65", [paths]).df()
-                sample_dates = [str(x)[:10] for x in dts["d"].tolist()]
+                dts = con.execute("SELECT DISTINCT CAST(timestamp AS DATE) AS d FROM read_parquet(?) WHERE symbol='NIFTY50_IDX' ORDER BY d DESC LIMIT ?", [paths, max(20, int(lookback_sessions))]).df()
+                for x in dts["d"].tolist():
+                    d_s = str(x)[:10]
+                    if d_s <= max_nse_d.isoformat():
+                        wd_candidates.add(d_s)
             finally:
                 con.close()
-        else:
-            sample_dates = ["2026-12-08", "2026-12-07", "2026-12-04"]
+        sample_dates = sorted(wd_candidates, reverse=True)[: max(15, int(lookback_sessions) * 2)]
+
+    with connect(root) as db:
+        existing_deliv_dates = {str(r[0])[:10] for r in db.execute("SELECT DISTINCT date FROM delivery_daily").fetchall()}
+        existing_poi_dates = {str(r[0])[:10] for r in db.execute("SELECT DISTINCT session_date FROM fno_participant_positions").fetchall()}
+        existing_fo_dates = {str(r[0])[:10] for r in db.execute("SELECT DISTINCT date FROM fno_bhav_oi").fetchall()}
+        before_deliv = int(db.execute("SELECT count(*) FROM delivery_daily").fetchone()[0])
+        before_poi = int(db.execute("SELECT count(*) FROM fno_participant_positions").fetchone()[0])
+        before_fo = int(db.execute("SELECT count(*) FROM fno_bhav_oi").fetchone()[0])
 
     deliv_rows: list[tuple[Any, ...]] = []
     fno_rows: list[tuple[Any, ...]] = []
     part_oi_records: list[dict[str, Any]] = []
     part_oi_rejected: list[dict[str, Any]] = []
     cm_closes: dict[tuple[str, str], float] = {}  # (date, symbol) -> close
+    provider_errors: list[str] = []
 
     with httpx.Client(timeout=20.0, follow_redirects=True) as client:
         hdr = {"User-Agent": "Mozilla/5.0"}
@@ -1225,58 +1612,64 @@ def sync_nse_aux_archives_and_reconcile(
             avail = f"{d_str}T18:30:00+05:30"
 
             # 1. Delivery % sec_bhavdata_full
-            try:
-                sec_p = raw_nse / f"sec_bhavdata_full_{ddmmyyyy}.csv"
-                sec_bytes = sec_p.read_bytes() if sec_p.is_file() and sec_p.stat().st_size > 500 else None
-                if sec_bytes is None:
-                    r = client.get(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ddmmyyyy}.csv", headers=hdr)
-                    if r.status_code == 200 and len(r.content) > 500:
-                        sec_p.write_bytes(r.content)
-                        sec_bytes = r.content
-                if sec_bytes:
-                    for row in csv.DictReader(io.StringIO(sec_bytes.decode("utf-8-sig", errors="replace"))):
-                        clean = {k.strip(): (v or "").strip() for k, v in row.items() if k}
-                        if clean.get("SERIES") != "EQ":
-                            continue
-                        try:
-                            deliv_pct = float(clean["DELIV_PER"]) if clean.get("DELIV_PER") not in ("", "-", "NA") else None
-                            deliv_qty = float(clean["DELIV_QTY"]) if clean.get("DELIV_QTY") not in ("", "-", "NA") else 0.0
-                            ttl_qty = float(clean.get("TTL_TRD_QNTY") or 0.0)
-                            if deliv_pct is not None:
-                                deliv_rows.append((d_str, clean["SYMBOL"], "EQ", ttl_qty, deliv_qty, deliv_pct, avail, "nse_sec_bhavdata_full"))
-                            if clean.get("CLOSE_PRICE"):
-                                cm_closes[(d_str, clean["SYMBOL"])] = float(clean["CLOSE_PRICE"])
-                        except ValueError:
-                            continue
-            except httpx.TransportError:
-                pass
+            if d_str not in existing_deliv_dates:
+                try:
+                    sec_p = raw_nse / f"sec_bhavdata_full_{ddmmyyyy}.csv"
+                    sec_bytes = sec_p.read_bytes() if sec_p.is_file() and sec_p.stat().st_size > 500 else None
+                    if sec_bytes is None:
+                        r = client.get(f"https://nsearchives.nseindia.com/products/content/sec_bhavdata_full_{ddmmyyyy}.csv", headers=hdr)
+                        if r.status_code == 200 and len(r.content) > 500:
+                            sec_p.write_bytes(r.content)
+                            sec_bytes = r.content
+                        elif r.status_code not in (200, 404):
+                            provider_errors.append(f"delivery {d_str}: HTTP {r.status_code}")
+                    if sec_bytes:
+                        for row in csv.DictReader(io.StringIO(sec_bytes.decode("utf-8-sig", errors="replace"))):
+                            clean = {k.strip(): (v or "").strip() for k, v in row.items() if k}
+                            if clean.get("SERIES") != "EQ":
+                                continue
+                            try:
+                                deliv_pct = float(clean["DELIV_PER"]) if clean.get("DELIV_PER") not in ("", "-", "NA") else None
+                                deliv_qty = float(clean["DELIV_QTY"]) if clean.get("DELIV_QTY") not in ("", "-", "NA") else 0.0
+                                ttl_qty = float(clean.get("TTL_TRD_QNTY") or 0.0)
+                                if deliv_pct is not None:
+                                    deliv_rows.append((d_str, clean["SYMBOL"], "EQ", ttl_qty, deliv_qty, deliv_pct, avail, "nse_sec_bhavdata_full"))
+                                if clean.get("CLOSE_PRICE"):
+                                    cm_closes[(d_str, clean["SYMBOL"])] = float(clean["CLOSE_PRICE"])
+                            except ValueError:
+                                continue
+                except httpx.TransportError as exc:
+                    provider_errors.append(f"delivery {d_str}: {exc}")
 
             # 2. NSE Participant OI (typed derivatives contracts — NEVER written into cash fii_dii_flows!)
-            try:
-                poi_p = raw_nse / f"fao_participant_oi_{ddmmyyyy}.csv"
-                poi_bytes = poi_p.read_bytes() if poi_p.is_file() and poi_p.stat().st_size > 100 else None
-                if poi_bytes is None:
-                    r_p = client.get(f"https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_{ddmmyyyy}.csv", headers=hdr)
-                    if r_p.status_code == 200 and len(r_p.content) > 100:
-                        poi_p.write_bytes(r_p.content)
-                        poi_bytes = r_p.content
-                if poi_bytes:
-                    try:
-                        parsed_poi = parse_nse_fao_participant_oi(
-                            poi_bytes,
-                            d_str,
-                            available_at=avail,
-                            fetched_at=now_iso,
-                            source="nse_fao_participant_oi",
-                        )
-                        part_oi_records.extend(parsed_poi)
-                    except ValueError as exc:
-                        part_oi_rejected.append({"date": d_str, "reason": str(exc)})
-            except httpx.TransportError:
-                pass
+            if d_str not in existing_poi_dates:
+                try:
+                    poi_p = raw_nse / f"fao_participant_oi_{ddmmyyyy}.csv"
+                    poi_bytes = poi_p.read_bytes() if poi_p.is_file() and poi_p.stat().st_size > 100 else None
+                    if poi_bytes is None:
+                        r_p = client.get(f"https://nsearchives.nseindia.com/content/nsccl/fao_participant_oi_{ddmmyyyy}.csv", headers=hdr)
+                        if r_p.status_code == 200 and len(r_p.content) > 100:
+                            poi_p.write_bytes(r_p.content)
+                            poi_bytes = r_p.content
+                        elif r_p.status_code not in (200, 404):
+                            provider_errors.append(f"participant_oi {d_str}: HTTP {r_p.status_code}")
+                    if poi_bytes:
+                        try:
+                            parsed_poi = parse_nse_fao_participant_oi(
+                                poi_bytes,
+                                d_str,
+                                available_at=avail,
+                                fetched_at=now_iso,
+                                source="nse_fao_participant_oi",
+                            )
+                            part_oi_records.extend(parsed_poi)
+                        except ValueError as exc:
+                            part_oi_rejected.append({"date": d_str, "reason": str(exc)})
+                except httpx.TransportError as exc:
+                    provider_errors.append(f"participant_oi {d_str}: {exc}")
 
-            # 3. NSE UDiFF F&O BhavCopy (latest 15 dates, Index & Stock Futures near contracts for OI/Basis/Rollover)
-            if idx_d < 15:
+            # 3. NSE UDiFF F&O BhavCopy (missing recent dates, Index & Stock Futures near contracts for OI/Basis/Rollover)
+            if idx_d < max(15, int(lookback_sessions) + 2) and d_str not in existing_fo_dates:
                 try:
                     fo_p = raw_nse / f"BhavCopy_NSE_FO_{yyyymmdd}.csv.zip"
                     fo_bytes = fo_p.read_bytes() if fo_p.is_file() and fo_p.stat().st_size > 1000 else None
@@ -1285,6 +1678,8 @@ def sync_nse_aux_archives_and_reconcile(
                         if r_fo.status_code == 200 and len(r_fo.content) > 1000:
                             fo_p.write_bytes(r_fo.content)
                             fo_bytes = r_fo.content
+                        elif r_fo.status_code not in (200, 404):
+                            provider_errors.append(f"fo_bhav {d_str}: HTTP {r_fo.status_code}")
                     if fo_bytes:
                         zf = zipfile.ZipFile(io.BytesIO(fo_bytes))
                         txt = zf.read(zf.namelist()[0]).decode("utf-8-sig", errors="replace")
@@ -1314,8 +1709,8 @@ def sync_nse_aux_archives_and_reconcile(
                                     ))
                                 except ValueError:
                                     continue
-                except (httpx.TransportError, zipfile.BadZipFile, ValueError):
-                    pass
+                except (httpx.TransportError, zipfile.BadZipFile, ValueError) as exc:
+                    provider_errors.append(f"fo_bhav {d_str}: {exc}")
 
     with connect(root) as db:
         db.execute("BEGIN TRANSACTION")
@@ -1337,6 +1732,12 @@ def sync_nse_aux_archives_and_reconcile(
         except Exception:
             db.execute("ROLLBACK")
             raise
+        after_deliv = int(db.execute("SELECT count(*) FROM delivery_daily").fetchone()[0])
+        after_poi = int(db.execute("SELECT count(*) FROM fno_participant_positions").fetchone()[0])
+        after_fo = int(db.execute("SELECT count(*) FROM fno_bhav_oi").fetchone()[0])
+        latest_deliv_d = db.execute("SELECT max(date) FROM delivery_daily").fetchone()[0]
+        latest_poi_d = db.execute("SELECT max(session_date) FROM fno_participant_positions").fetchone()[0]
+        latest_fo_d = db.execute("SELECT max(date) FROM fno_bhav_oi").fetchone()[0]
 
     # Cross-source sample reconciliation between Upstox daily close and official NSE CM BhavCopy close
     recon_cnt = 0
@@ -1368,13 +1769,20 @@ def sync_nse_aux_archives_and_reconcile(
 
     return {
         "delivery_rows": len(deliv_rows),
+        "delivery_inserted": max(0, after_deliv - before_deliv),
+        "latest_delivery_date": latest_deliv_d,
         "fii_dii_days": cap_summary.get("fii_dii_daily_sessions", 0),
         "participant_oi_sessions": len({r["session_date"] for r in part_oi_records}),
         "participant_oi_rows": len(part_oi_records),
+        "participant_oi_inserted": max(0, after_poi - before_poi),
+        "latest_participant_oi_date": latest_poi_d,
         "participant_oi_rejected": len(part_oi_rejected),
         "fno_bhav_rows": len(fno_rows),
+        "fno_bhav_inserted": max(0, after_fo - before_fo),
+        "latest_fno_bhav_date": latest_fo_d,
         "reconciled_pairs": recon_cnt,
         "reconciliation_mismatches": recon_mismatches,
+        "errors": provider_errors,
     }
 
 
@@ -1450,3 +1858,364 @@ def sync_corporate_actions_history(
                 db.execute("ROLLBACK")
                 raise
     return {"instruments_checked": len(rows), "actions_saved": saved}
+
+
+_NSE_VALUATION_INDEX_MAP: dict[str, tuple[str, str]] = {
+    "nifty 50": ("NIFTY 50", "nse_ind_close_nifty50"),
+    "nifty 100": ("NIFTY 100", "nse_ind_close_nifty100"),
+    "nifty 200": ("NIFTY 200", "nse_ind_close_nifty200"),
+    "nifty 500": ("NIFTY 500", "nse_ind_close_nifty500"),
+    "nifty bank": ("NIFTY BANK", "nse_ind_close_niftybank"),
+    "nifty midcap 150": ("NIFTY MIDCAP 150", "nse_ind_close_niftymid150"),
+    "nifty smallcap 250": ("NIFTY SMALLCAP 250", "nse_ind_close_niftysml250"),
+}
+
+
+def sync_nse_index_valuations(
+    *,
+    lookback_days: int = 20,
+    sample_dates: list[str] | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
+    """Fetch official daily NSE index close CSVs (ind_close_all_<DDMMYYYY>.csv) for P/E, P/B, and Dividend Yield."""
+    mroot = market_root(root)
+    raw_nse = mroot / "raw" / "nse"
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.isoformat()
+    now_ist = now_dt.astimezone(IST)
+    max_nse_d = now_ist.date() if now_ist.hour >= 18 else (now_ist.date() - timedelta(days=1))
+
+    if sample_dates is None:
+        wd_list: list[str] = []
+        cur = max_nse_d
+        for _ in range(max(7, lookback_days) + 10):
+            if cur.weekday() < 5:
+                wd_list.append(cur.isoformat())
+            cur -= timedelta(days=1)
+        sample_dates = wd_list
+
+    with connect(root) as db:
+        existing_daily = {
+            (str(r[0]), str(r[1]))
+            for r in db.execute(
+                "SELECT index_name, session_date FROM index_valuations WHERE quality_disposition = 'VALID' AND frequency = 'daily'"
+            ).fetchall()
+        }
+        before_cnt = int(db.execute("SELECT count(*) FROM index_valuations").fetchone()[0])
+
+    batch_rows: list[tuple[Any, ...]] = []
+    errors: list[str] = []
+    dates_fetched: list[str] = []
+
+    with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+        hdr = {"User-Agent": "Mozilla/5.0"}
+        for d_str in sample_dates:
+            # Skip date if all 7 canonical indices already stored as VALID daily
+            if all((canon, d_str) in existing_daily for canon, _ in _NSE_VALUATION_INDEX_MAP.values()):
+                continue
+            dt_obj = date.fromisoformat(d_str[:10])
+            ddmmyyyy = dt_obj.strftime("%d%m%Y")
+            url = f"https://nsearchives.nseindia.com/content/indices/ind_close_all_{ddmmyyyy}.csv"
+            cache_p = raw_nse / f"ind_close_all_{ddmmyyyy}.csv"
+            try:
+                raw_bytes = cache_p.read_bytes() if cache_p.is_file() and cache_p.stat().st_size > 200 else None
+                if raw_bytes is None:
+                    r = client.get(url, headers=hdr)
+                    if r.status_code == 200 and len(r.content) > 200 and b"Index Name" in r.content:
+                        cache_p.write_bytes(r.content)
+                        raw_bytes = r.content
+                    elif r.status_code == 404:
+                        continue
+                    elif r.status_code != 200:
+                        errors.append(f"{d_str}: HTTP {r.status_code}")
+                        continue
+                if not raw_bytes:
+                    continue
+                raw_sha = digest_bytes(raw_bytes)
+                text = raw_bytes.decode("utf-8-sig", errors="replace")
+                avail = f"{d_str}T18:30:00+05:30"
+                found_any = False
+                for row in csv.DictReader(io.StringIO(text)):
+                    clean = {k.strip(): (v or "").strip() for k, v in row.items() if k}
+                    idx_raw = (clean.get("Index Name") or "").strip().lower()
+                    mapped = _NSE_VALUATION_INDEX_MAP.get(idx_raw)
+                    if not mapped:
+                        continue
+                    canon_name, sid = mapped
+                    if (canon_name, d_str) in existing_daily:
+                        continue
+                    try:
+                        pe_v = float(clean["P/E"]) if clean.get("P/E") not in ("", "-", "NA", None) else None
+                        pb_v = float(clean["P/B"]) if clean.get("P/B") not in ("", "-", "NA", None) else None
+                        dy_v = float(clean["Div Yield"]) if clean.get("Div Yield") not in ("", "-", "NA", None) else None
+                    except ValueError:
+                        continue
+                    if pe_v is None and pb_v is None and dy_v is None:
+                        continue
+                    batch_rows.append((
+                        canon_name, d_str, pe_v, pb_v, dy_v, "daily", "NSE Indices Daily Close Report",
+                        sid, url, avail, now_iso, now_iso, avail, f"nse_ind_close_{raw_sha[:12]}",
+                        raw_sha, "VALID", "NSE official daily close report (P/E & P/B in times, DivYield in %).",
+                    ))
+                    existing_daily.add((canon_name, d_str))
+                    found_any = True
+                if found_any:
+                    dates_fetched.append(d_str)
+            except (httpx.TransportError, ValueError) as exc:
+                errors.append(f"{d_str}: {exc}")
+
+    inserted = 0
+    if batch_rows:
+        with connect(root) as db:
+            db.execute("BEGIN TRANSACTION")
+            try:
+                db.executemany(
+                    "INSERT OR IGNORE INTO index_valuations VALUES (" + ",".join(["?"] * 17) + ")",
+                    batch_rows,
+                )
+                rebuild_auxiliary_capabilities(db=db, root=root)
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+            after_cnt = int(db.execute("SELECT count(*) FROM index_valuations").fetchone()[0])
+            inserted = max(0, after_cnt - before_cnt)
+
+    with connect(root) as db:
+        agg = db.execute("SELECT count(*), max(session_date) FROM index_valuations").fetchone()
+    return {
+        "status": "OK" if not errors else ("PARTIAL" if (inserted > 0 or int(agg[0] or 0) > 0) else "FAILED"),
+        "inserted": inserted,
+        "dates_added": sorted(dates_fetched),
+        "total_rows": int(agg[0] or 0) if agg else 0,
+        "latest_actual_obs": str(agg[1])[:10] if agg and agg[1] else None,
+        "errors": errors,
+    }
+
+
+def sync_nse_daily_cash_activity(*, root: Path | None = None) -> dict[str, Any]:
+    """Fetch official NSE daily provisional FII/DII cash activity CSV/JSON without promoting monthly aggregates."""
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.isoformat()
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Referer": "https://www.nseindia.com/reports/fii-dii",
+    }
+    raw_bytes = b""
+    payload: list[dict[str, Any]] = []
+    err_reason = ""
+    try:
+        with httpx.Client(timeout=15.0, follow_redirects=True) as client:
+            r = client.get("https://www.nseindia.com/api/fiidiiTradeReact", headers=headers)
+            if r.status_code != 200 or not r.content.strip():
+                r_warm = client.get("https://www.nseindia.com/reports/fii-dii", headers={"User-Agent": headers["User-Agent"]})
+                _ = r_warm.status_code
+                r = client.get("https://www.nseindia.com/api/fiidiiTradeReact", headers=headers)
+            if r.status_code != 200 or not r.content.strip():
+                err_reason = f"NSE cash feed HTTP {r.status_code} or empty payload"
+            else:
+                ctype = str(r.headers.get("content-type", "")).lower()
+                if "html" in ctype or r.text.lstrip().startswith("<"):
+                    err_reason = "NSE cash endpoint returned HTML/challenge; official CSV import required"
+                else:
+                    raw_bytes = r.content
+                    parsed = r.json()
+                    if isinstance(parsed, list):
+                        payload = parsed
+                    else:
+                        err_reason = "Unexpected NSE fiidiiTradeReact schema"
+    except (httpx.TransportError, ValueError) as exc:
+        err_reason = str(exc)
+
+    rows_to_ingest: list[dict[str, Any]] = []
+    raw_sha = digest_bytes(raw_bytes) if raw_bytes else ""
+    if payload:
+        mroot = market_root(root)
+        raw_nse = mroot / "raw" / "nse"
+        for item in payload:
+            raw_cat = str(item.get("category") or "").strip().upper()
+            cat = "FII" if raw_cat.startswith("FII") else ("DII" if raw_cat == "DII" else "")
+            d_raw = str(item.get("date") or "").strip()
+            if not cat or not d_raw:
+                continue
+            dt_iso = None
+            for fmt in ("%d-%b-%Y", "%Y-%m-%d", "%d/%m/%Y"):
+                try:
+                    dt_iso = datetime.strptime(d_raw, fmt).date().isoformat()
+                    break
+                except ValueError:
+                    continue
+            if not dt_iso:
+                continue
+            avail = f"{dt_iso}T18:30:00+05:30"
+            fetched_ist = now_dt.astimezone(IST)
+            if fetched_ist < datetime.fromisoformat(avail):
+                # Do not promote unsettled intraday estimate prematurely
+                continue
+            rows_to_ingest.append({
+                "session_date": dt_iso,
+                "venue_scope": "NSE_ONLY",
+                "investor_category": cat,
+                "gross_buy_cr": str(item.get("buyValue") or "").replace(",", ""),
+                "gross_sell_cr": str(item.get("sellValue") or "").replace(",", ""),
+                "net_cr": str(item.get("netValue") or "").replace(",", ""),
+                "frequency": "daily",
+                "provisional_status": "provisional",
+                "source": "nse_official_fiidii_api",
+                "release_evidence": "nse_official_fiidii_api",
+                "available_at": avail,
+                "fetched_at": now_iso,
+                "first_seen_at": now_iso,
+                "raw_sha256": raw_sha,
+                "vintage_id": f"nse_cash_{raw_sha[:12]}",
+                "quality_disposition": "VALID",
+            })
+        if rows_to_ingest:
+            (raw_nse / f"fiidii_cash_{rows_to_ingest[0]['session_date']}.json").write_bytes(raw_bytes)
+
+    inserted = 0
+    if rows_to_ingest:
+        with connect(root) as db:
+            before_n = int(db.execute("SELECT count(*) FROM fii_dii_cash_flows WHERE frequency = 'daily' AND quality_disposition != 'REFERENCE_ONLY'").fetchone()[0])
+            existing = {
+                (str(r[0]), str(r[1]), str(r[2]), str(r[3]))
+                for r in db.execute(
+                    "SELECT session_date, venue_scope, investor_category, frequency FROM fii_dii_cash_flows WHERE frequency = 'daily'"
+                ).fetchall()
+            }
+            new_rows = [
+                r for r in rows_to_ingest
+                if (r["session_date"], r["venue_scope"], r["investor_category"], r["frequency"]) not in existing
+            ]
+            if new_rows:
+                db.execute("BEGIN TRANSACTION")
+                try:
+                    ingest_fii_dii_cash_report(new_rows, require_both_fii_dii=True, db=db, root=root)
+                    rebuild_auxiliary_capabilities(db=db, root=root)
+                    db.execute("COMMIT")
+                except Exception:
+                    db.execute("ROLLBACK")
+                    raise
+                after_n = int(db.execute("SELECT count(*) FROM fii_dii_cash_flows WHERE frequency = 'daily' AND quality_disposition != 'REFERENCE_ONLY'").fetchone()[0])
+                inserted = max(0, after_n - before_n)
+
+    with connect(root) as db:
+        daily_agg = db.execute(
+            "SELECT count(*), max(session_date) FROM fii_dii_cash_flows WHERE frequency = 'daily' AND quality_disposition != 'REFERENCE_ONLY'"
+        ).fetchone()
+    daily_cnt = int(daily_agg[0] or 0) if daily_agg else 0
+    latest_d = str(daily_agg[1])[:10] if daily_agg and daily_agg[1] else None
+
+    if daily_cnt == 0:
+        return {
+            "status": "NEEDS_DATA",
+            "inserted": 0,
+            "daily_rows": 0,
+            "latest_actual_obs": None,
+            "error": err_reason or "Daily NSE official cash activity unavailable; monthly reference aggregates remain isolated.",
+        }
+    return {
+        "status": "OK" if not err_reason else "PARTIAL",
+        "inserted": inserted,
+        "daily_rows": daily_cnt,
+        "latest_actual_obs": latest_d,
+        "error": err_reason or None,
+    }
+
+
+def sync_bis_policy_rate_incremental(*, root: Path | None = None) -> dict[str, Any]:
+    """Incrementally fetch BIS WS_CBPOL D.IN (India central bank policy rate) CSV preserving regime break notes."""
+    now_dt = datetime.now(UTC)
+    now_iso = now_dt.isoformat()
+    with connect(root) as db:
+        max_row = db.execute(
+            "SELECT max(observation_date), count(*) FROM macro_observations WHERE series_id = 'BIS_IN_POLICY_RATE'"
+        ).fetchone()
+        existing_vals = {
+            str(r[0]): float(r[1])
+            for r in db.execute(
+                "SELECT observation_date, value FROM macro_observations WHERE series_id = 'BIS_IN_POLICY_RATE' ORDER BY fetched_at ASC"
+            ).fetchall()
+            if r[1] is not None
+        }
+        before_cnt = int(max_row[1] or 0) if max_row else 0
+    max_d = str(max_row[0])[:10] if max_row and max_row[0] else "2026-01-01"
+    start_p = (date.fromisoformat(max_d) - timedelta(days=14)).isoformat()
+    url = f"https://stats.bis.org/api/v2/data/dataflow/BIS/WS_CBPOL/1.0/D.IN?startPeriod={start_p}&format=csv"
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True) as client:
+            r = client.get(url, headers={"Accept": "text/csv", "User-Agent": "QuantDesk/2.0"})
+        if r.status_code != 200 or not r.text.strip():
+            return {
+                "status": "FAILED",
+                "inserted": 0,
+                "latest_actual_obs": max_d if before_cnt else None,
+                "error": f"BIS SDMX HTTP {r.status_code} or empty body",
+            }
+    except httpx.TransportError as exc:
+        return {
+            "status": "FAILED",
+            "inserted": 0,
+            "latest_actual_obs": max_d if before_cnt else None,
+            "error": str(exc),
+        }
+
+    raw_bytes = r.content
+    raw_sha = digest_bytes(raw_bytes)
+    reader = csv.DictReader(io.StringIO(r.text))
+    batch: list[tuple[Any, ...]] = []
+    latest_seen = max_d if before_cnt else ""
+    today_ist = now_dt.astimezone(IST).date().isoformat()
+    for row in reader:
+        obs_d = str(row.get("TIME_PERIOD") or "").strip()
+        val_s = str(row.get("OBS_VALUE") or "").strip()
+        if not obs_d or not val_s:
+            continue
+        try:
+            date.fromisoformat(obs_d[:10])
+            val_f = float(val_s)
+            if not math.isfinite(val_f):
+                continue
+        except ValueError:
+            continue
+        if obs_d[:10] > latest_seen:
+            latest_seen = obs_d[:10]
+        prev_v = existing_vals.get(obs_d[:10])
+        if prev_v is not None and abs(prev_v - val_f) <= 1e-9:
+            continue
+        avail = f"{obs_d[:10]}T20:00:00+05:30"
+        settled = obs_d[:10] < today_ist or now_dt.astimezone(IST) >= datetime.fromisoformat(avail)
+        if not settled:
+            continue
+        comp_note = str(row.get("COMPILATION") or "From 2001-04-03 onwards: official RBI repo overnight rate; earlier: Bank Rate.").strip()
+        batch.append((
+            "BIS_IN_POLICY_RATE", obs_d[:10], obs_d[:10], obs_d[:10], obs_d[:10], val_f,
+            "percent", "daily", "INR", "final",
+            "Bank for International Settlements (BIS) WS_CBPOL D.IN", "BIS_CBPOL_D_IN", url, "INDIA",
+            avail, now_iso, now_iso, avail, f"bis_live_{raw_sha[:12]}", raw_sha,
+            "bis_sdmx_daily_release", "VALID", comp_note,
+        ))
+        existing_vals[obs_d[:10]] = val_f
+
+    inserted = 0
+    if batch:
+        with connect(root) as db:
+            db.execute("BEGIN TRANSACTION")
+            try:
+                db.executemany(
+                    "INSERT OR IGNORE INTO macro_observations VALUES (" + ",".join(["?"] * 23) + ")",
+                    batch,
+                )
+                db.execute("COMMIT")
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+            after_cnt = int(db.execute("SELECT count(*) FROM macro_observations WHERE series_id = 'BIS_IN_POLICY_RATE'").fetchone()[0])
+            inserted = max(0, after_cnt - before_cnt)
+    return {
+        "status": "OK",
+        "inserted": inserted,
+        "latest_actual_obs": latest_seen or None,
+        "error": None,
+    }

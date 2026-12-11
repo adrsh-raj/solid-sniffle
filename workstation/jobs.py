@@ -14,6 +14,7 @@ from .data_layer.store import connect
 
 _EXECUTOR = ThreadPoolExecutor(max_workers=2, thread_name_prefix="quantdesk-job")
 _CANCEL_LOCK = threading.Lock()
+_JOBS_DB_LOCK = threading.Lock()
 _CANCEL_EVENTS: dict[str, threading.Event] = {}
 
 
@@ -37,7 +38,7 @@ def record_trial(
 ) -> str:
     aid = attempt_id or uuid.uuid4().hex
     now = _now_iso()
-    with connect(root) as db:
+    with _JOBS_DB_LOCK, connect(root) as db:
         db.execute(
             "INSERT OR REPLACE INTO trial_registry VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
@@ -100,7 +101,7 @@ def list_trials(limit: int = 100, root: Path | None = None) -> dict[str, Any]:
 def recover_interrupted_jobs(root: Path | None = None) -> int:
     """Mark leftover queued/running jobs from an earlier terminated process as failed."""
     now = _now_iso()
-    with connect(root) as db:
+    with _JOBS_DB_LOCK, connect(root) as db:
         count = db.execute(
             "SELECT count(*) FROM jobs WHERE status IN ('queued', 'running')"
         ).fetchone()[0]
@@ -130,7 +131,7 @@ def _update_job(
     root: Path | None = None,
 ) -> None:
     now = _now_iso()
-    with connect(root) as db:
+    with _JOBS_DB_LOCK, connect(root) as db:
         row = db.execute(
             "SELECT status, progress, message, result_id, error FROM jobs WHERE job_id=?",
             [job_id],
@@ -172,7 +173,7 @@ def submit_job(
     with _CANCEL_LOCK:
         _CANCEL_EVENTS[job_id] = cancel_event
 
-    with connect(root) as db:
+    with _JOBS_DB_LOCK, connect(root) as db:
         db.execute(
             "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [job_id, kind, "queued", 0.0, "Queued", json.dumps(payload), None, None, now, now],
@@ -219,7 +220,7 @@ def cancel_job(job_id: str, root: Path | None = None) -> dict[str, Any]:
         ev = _CANCEL_EVENTS.get(job_id)
         if ev is not None:
             ev.set()
-    with connect(root) as db:
+    with _JOBS_DB_LOCK, connect(root) as db:
         row = db.execute("SELECT status FROM jobs WHERE job_id=?", [job_id]).fetchone()
         if not row:
             raise KeyError(f"Unknown job: {job_id}")

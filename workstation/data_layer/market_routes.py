@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
-from zoneinfo import ZoneInfo
 
 import pandas as pd
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
@@ -18,8 +16,6 @@ from .downloader import (
     get_download_job,
     list_download_jobs,
     start_bulk_download_job,
-    sync_macro_and_cross_asset_series,
-    sync_nse_aux_archives_and_reconcile,
 )
 from .market_store import (
     assemble_scope_dataset,
@@ -29,13 +25,15 @@ from .market_store import (
 )
 from .reference import get_linkage_graph
 from .reference_bundle import (
-    fetch_incremental_fred_india_macro,
     get_data_inventory,
     get_series_samples,
     import_reference_bundle,
 )
+from .scheduler import (
+    get_scheduler_status,
+    run_scheduled_sync,
+)
 
-IST = ZoneInfo("Asia/Kolkata")
 router = APIRouter(prefix="/api")
 
 _OPTIONAL_SCHEMA_GUIDES: list[dict[str, Any]] = [
@@ -508,31 +506,45 @@ def control_data_download_job(job_id: str, req: DownloadControlRequest):
         raise HTTPException(404, f"Download job absent: {job_id}") from None
 
 
+class SchedulerRunRequest(BaseModel):
+    feed_keys: list[str] | None = None
+    trigger_kind: str = "manual"
+    lookback_sessions: int = Field(10, ge=1, le=90)
+    background: bool = False
+
+
 @router.post("/data/incremental-update")
 def incremental_update_endpoint():
-    """Update INDICES_ALL + NIFTY200 + Macro + NSE Aux from last cached date through yesterday IST."""
-    yesterday = (datetime.now(IST).date() - timedelta(days=1)).isoformat()
-    with data.database() as db:
-        r = db.execute("SELECT max(end_date) FROM market_bars_catalog WHERE timeframe='1d'").fetchone()
-    last_d = str(r[0] or "2026-12-01")[:10]
-    from_d = (datetime.strptime(last_d, "%Y-%m-%d").date() - timedelta(days=3)).isoformat()
+    """Run per-(instrument, timeframe, source) incremental sync across configured feeds (replaces global max lookup)."""
+    return run_scheduled_sync(trigger_kind="api_incremental", root=data.ROOT)
 
-    j_idx = start_bulk_download_job(universe="INDICES_ALL", timeframe="1d", start_date=from_d, end_date=yesterday, background=True, root=data.ROOT)
-    j_n200 = start_bulk_download_job(universe="NIFTY200", timeframe="1d", start_date=from_d, end_date=yesterday, background=True, root=data.ROOT)
 
-    def _bg_aux() -> None:
-        try:
-            sync_macro_and_cross_asset_series(root=data.ROOT)
-            sync_nse_aux_archives_and_reconcile(root=data.ROOT)
-        except (OSError, ValueError, RuntimeError) as exc:
-            with data.database() as db:
-                db.execute(
-                    "INSERT INTO audit_log (event_type, payload_json, created_at) VALUES ('incremental_aux_error', ?, ?)",
-                    [json.dumps({"error": str(exc)}), datetime.now(IST).isoformat()],
-                )
+@router.get("/market/scheduler-status")
+def market_scheduler_status_endpoint():
+    return get_scheduler_status(root=data.ROOT)
 
-    threading.Thread(target=_bg_aux, daemon=True).start()
-    return {"status": "started", "from_date": from_d, "to_date": yesterday, "jobs": [j_idx, j_n200]}
+
+@router.post("/market/scheduler/run")
+def market_scheduler_run_endpoint(req: SchedulerRunRequest | None = None):
+    body = req or SchedulerRunRequest()
+    if body.background:
+        threading.Thread(
+            target=run_scheduled_sync,
+            kwargs={
+                "trigger_kind": body.trigger_kind,
+                "feed_keys": body.feed_keys,
+                "lookback_sessions": body.lookback_sessions,
+                "root": data.ROOT,
+            },
+            daemon=True,
+        ).start()
+        return {"status": "started", "feed_keys": body.feed_keys}
+    return run_scheduled_sync(
+        trigger_kind=body.trigger_kind,
+        feed_keys=body.feed_keys,
+        lookback_sessions=body.lookback_sessions,
+        root=data.ROOT,
+    )
 
 
 @router.get("/market/data-inventory")
@@ -601,16 +613,31 @@ async def import_reference_bundle_endpoint(
 @router.post("/market/sources/{source_key}/refresh")
 def refresh_market_source_endpoint(source_key: str):
     key = source_key.strip().lower()
-    try:
-        if key == "macro_fred_yahoo":
-            res = sync_macro_and_cross_asset_series(root=data.ROOT)
-            return {"source_key": key, "status": "ok", "result": res}
-        if key == "fred_oecd_india_rates":
-            res = fetch_incremental_fred_india_macro(root=data.ROOT)
-            return {"source_key": key, "status": res.get("status", "ok"), "result": res}
-        if key in ("nse_fao_participant_oi", "nse_fo_bhavcopy", "nse_delivery_daily"):
-            res = sync_nse_aux_archives_and_reconcile(lookback_sessions=5, root=data.ROOT)
-            return {"source_key": key, "status": "ok", "result": res}
-    except Exception as exc:
-        return {"source_key": key, "status": "failed", "error": str(exc)}
-    raise HTTPException(400, f"Per-source refresh not supported for '{source_key}'; import official ZIP/CSV instead.")
+    src_to_feeds: dict[str, list[str]] = {
+        "upstox_market": ["daily_prices", "intraday_bars"],
+        "upstox_daily": ["daily_prices"],
+        "upstox_intraday": ["intraday_bars"],
+        "macro_fred_yahoo": ["macro"],
+        "nse_cash_activity": ["cash_fii_dii"],
+        "nse_fao_participant_oi": ["futures_oi"],
+        "nse_fo_bhavcopy": ["futures_oi"],
+        "nse_futures_oi": ["futures_oi"],
+        "nse_delivery_daily": ["delivery"],
+        "fred_oecd_india_rates": ["rates", "bonds"],
+        "fred_oecd_india_bonds": ["bonds"],
+        "bis_policy_rate": ["rates"],
+        "india_policy_call_rates": ["rates"],
+        "nse_index_valuations": ["valuations"],
+        "nifty_membership_pit": ["membership"],
+    }
+    feed_keys = src_to_feeds.get(key)
+    if not feed_keys:
+        raise HTTPException(400, f"Per-source refresh not supported for '{source_key}'; import official ZIP/CSV instead.")
+    res = run_scheduled_sync(trigger_kind="source_refresh", feed_keys=feed_keys, root=data.ROOT)
+    primary = (res.get("feeds") or {}).get(feed_keys[0], {})
+    return {
+        "source_key": key,
+        "status": str(primary.get("status") or res.get("status") or "ok").lower(),
+        "error": primary.get("error"),
+        "result": res,
+    }

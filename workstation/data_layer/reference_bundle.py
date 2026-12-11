@@ -931,7 +931,17 @@ def get_data_inventory(
             "min_date": min_d,
             "max_date": max_d,
             "last_refresh": last_r,
-            "can_refresh": s_key in ("macro_fred_yahoo", "nse_fao_participant_oi", "nse_fo_bhavcopy", "nse_delivery_daily", "fred_oecd_india_rates"),
+            "can_refresh": s_key in (
+                "upstox_market",
+                "macro_fred_yahoo",
+                "nse_cash_activity",
+                "nse_fao_participant_oi",
+                "nse_fo_bhavcopy",
+                "nse_delivery_daily",
+                "fred_oecd_india_rates",
+                "bis_policy_rate",
+                "nse_index_valuations",
+            ),
         })
 
     return {
@@ -1040,9 +1050,10 @@ def get_series_samples(
             ).fetchall()
             if obs_rows:
                 for r in obs_rows:
+                    v_clean = r[1] if (r[1] is not None and math.isfinite(float(r[1]))) else None
                     rows.append({
                         "date": r[0],
-                        "value": r[1],
+                        "value": v_clean,
                         "unit": r[2],
                         "frequency": r[3],
                         "source": r[4],
@@ -1071,7 +1082,11 @@ def get_series_samples(
     return {"series_id": sid, "year": year, "count": len(rows), "samples": rows}
 
 
-def fetch_incremental_fred_india_macro(*, root: Path | None = None) -> dict[str, Any]:
+def fetch_incremental_fred_india_macro(
+    *,
+    series_filter: tuple[str, ...] | None = None,
+    root: Path | None = None,
+) -> dict[str, Any]:
     """Incrementally fetch OECD/FRED Indian rates CSVs with content-type, empty-body, and atomic partial checks."""
     import httpx
 
@@ -1079,6 +1094,10 @@ def fetch_incremental_fred_india_macro(*, root: Path | None = None) -> dict[str,
         ("INDIRLTLT01STM", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=INDIRLTLT01STM", "OECD via FRED (INDIRLTLT01STM)", "percent", "monthly", "Yield (% p.a.); NOT total return."),
         ("IRSTCI01INM156N", "https://fred.stlouisfed.org/graph/fredgraph.csv?id=IRSTCI01INM156N", "OECD via FRED (IRSTCI01INM156N)", "percent", "monthly", "Overnight call money rate (% p.a.)."),
     ]
+    if series_filter:
+        fset = {s.upper() for s in series_filter}
+        targets = [t for t in targets if t[0].upper() in fset]
+
     now_iso = datetime.now(UTC).isoformat()
     results: dict[str, Any] = {}
     succeeded = 0
@@ -1101,6 +1120,7 @@ def fetch_incremental_fred_india_macro(*, root: Path | None = None) -> dict[str,
             d_col, v_col = reader.fieldnames[0], reader.fieldnames[1]
             batch: list[tuple[Any, ...]] = []
             valid_c, rej_c = 0, 0
+            latest_obs = ""
             for row in reader:
                 obs_d = str(row.get(d_col) or "").strip()
                 val_s = str(row.get(v_col) or "").strip()
@@ -1116,6 +1136,8 @@ def fetch_incremental_fred_india_macro(*, root: Path | None = None) -> dict[str,
                     rej_c += 1
                     continue
                 p_s, p_e = _month_bounds(obs_d)
+                if obs_d > latest_obs:
+                    latest_obs = obs_d
                 batch.append((
                     sid, obs_d, p_s, p_e, obs_d, val_f, unit, freq, "", "final",
                     src_name, sid, url, "INDIA", None, now_iso, now_iso, None,
@@ -1125,18 +1147,40 @@ def fetch_incremental_fred_india_macro(*, root: Path | None = None) -> dict[str,
                 valid_c += 1
             if not batch:
                 raise ValueError(f"Zero usable numeric rows in {url}")
+            inserted_c = 0
             with connect(root) as db:
                 db.execute("BEGIN TRANSACTION")
                 try:
-                    db.executemany(
-                        "INSERT OR IGNORE INTO macro_observations VALUES (" + ",".join(["?"] * 23) + ")",
-                        batch,
-                    )
+                    existing_vals = {
+                        str(r[0]): float(r[1])
+                        for r in db.execute(
+                            "SELECT observation_date, value FROM macro_observations WHERE series_id = ? ORDER BY fetched_at ASC",
+                            [sid],
+                        ).fetchall()
+                        if r[1] is not None
+                    }
+                    new_batch = [
+                        b for b in batch
+                        if b[1] not in existing_vals or abs(existing_vals[b[1]] - float(b[5])) > 1e-9
+                    ]
+                    if new_batch:
+                        db.executemany(
+                            "INSERT OR IGNORE INTO macro_observations VALUES (" + ",".join(["?"] * 23) + ")",
+                            new_batch,
+                        )
+                        inserted_c = len(new_batch)
                     db.execute("COMMIT")
                 except Exception:
                     db.execute("ROLLBACK")
                     raise
-            results[sid] = {"status": "ok", "valid": valid_c, "rejected": rej_c, "raw_sha256": raw_sha}
+            results[sid] = {
+                "status": "ok",
+                "valid": valid_c,
+                "inserted": inserted_c,
+                "rejected": rej_c,
+                "latest_observation": latest_obs or None,
+                "raw_sha256": raw_sha,
+            }
             succeeded += 1
         except Exception as exc:
             results[sid] = {"status": "failed", "error": str(exc), "retryable": True}

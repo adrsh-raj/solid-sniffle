@@ -1034,6 +1034,9 @@ export function DataRegistryPanel({
   const [bundleStatus, setBundleStatus] = useState("");
   const [sourceRefreshMsg, setSourceRefreshMsg] = useState("");
   const [sourceBusyKey, setSourceBusyKey] = useState<string | null>(null);
+  const [schedData, setSchedData] = useState<any>({ feeds: [], recent_runs: [], next_scheduled_run_ist: "", tracked_instrument_watermarks: 0 });
+  const [schedBusyKey, setSchedBusyKey] = useState<string | null>(null);
+  const [schedMsg, setSchedMsg] = useState("");
   const zipInputRef = useRef<HTMLInputElement>(null);
 
   async function refreshInventory() {
@@ -1091,6 +1094,27 @@ export function DataRegistryPanel({
     }
   }
 
+  async function runScheduledSync(feedKeys?: string[]) {
+    const label = feedKeys && feedKeys.length === 1 ? feedKeys[0] : "ALL";
+    setSchedBusyKey(label);
+    setSchedMsg("");
+    try {
+      const res = await api<any>("market/scheduler/run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ trigger_kind: "manual", feed_keys: feedKeys || null }),
+      });
+      setSchedMsg(
+        `Scheduler [${label}]: status=${res.status} · succeeded=${res.feeds_succeeded ?? 0} · failed=${res.feeds_failed ?? 0} · missed_recovered=${res.missed_recovered ?? 0}`,
+      );
+      await refreshRegistries();
+    } catch (e) {
+      setSchedMsg(`Scheduler [${label}] failed: ${String(e)}`);
+    } finally {
+      setSchedBusyKey(null);
+    }
+  }
+
   async function refreshRegistries() {
     try {
       const q = new URLSearchParams({ timeframe: covTf, limit: "300" });
@@ -1102,7 +1126,7 @@ export function DataRegistryPanel({
       if (invSeriesFilter.trim()) iq.set("series_id", invSeriesFilter.trim());
       if (invYear.trim()) iq.set("year", invYear.trim());
       if (invQuality) iq.set("quality_disposition", invQuality);
-      const [c, cl, fm, sm, cv, qr, rc, os, uv, jb, inv] = await Promise.all([
+      const [c, cl, fm, sm, cv, qr, rc, os, uv, jb, inv, sc] = await Promise.all([
         api<{ capabilities: any[] }>("capabilities"),
         api<{ calendars: any[] }>("calendars"),
         api<{ schedules: any[] }>("cost-models"),
@@ -1114,6 +1138,7 @@ export function DataRegistryPanel({
         api<{ universes: any[]; sectors: string[] }>("market/universes"),
         api<{ jobs: any[] }>("data/jobs"),
         api<any>(`market/data-inventory?${iq.toString()}`).catch(() => ({ series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} })),
+        api<any>("market/scheduler-status").catch(() => ({ feeds: [], recent_runs: [], next_scheduled_run_ist: "", tracked_instrument_watermarks: 0 })),
       ]);
       setCaps(c.capabilities || []);
       setCals(cl.calendars || []);
@@ -1127,6 +1152,7 @@ export function DataRegistryPanel({
       setSectorsList(uv.sectors || []);
       setDlJobs(jb.jobs || []);
       setInvData(inv || { series: [], sources: [], bundles: [], fii_dii_unit_integrity: {} });
+      setSchedData(sc || { feeds: [], recent_runs: [], next_scheduled_run_ist: "", tracked_instrument_watermarks: 0 });
       if (selectedSampleSid) {
         await loadSamples(selectedSampleSid, sampleYear);
       }
@@ -1377,6 +1403,96 @@ export function DataRegistryPanel({
             {latestJob.error_summary && <div className="warn-banner" style={{ marginTop: 4 }}>{latestJob.error_summary}</div>}
           </div>
         )}
+      </div>
+
+      {/* Configured Feed Refresh Schedule & Watermarks (F8) */}
+      <div className="panel-card" data-testid="f8-scheduler-feeds">
+        <div className="row-between">
+          <div>
+            <h3>Configured Feed Auto-Refresh &amp; Per-Feed Watermarks</h3>
+            <small className="mono" style={{ color: "#94a3b8" }}>
+              Next IST Slot: {schedData.next_scheduled_run_ist || "—"} · Tracked Symbol/TF Watermarks: {schedData.tracked_instrument_watermarks ?? 0}
+              {(schedData.recent_runs || [])[0]
+                ? ` · Last Run: ${schedData.recent_runs[0].trigger_kind} (${schedData.recent_runs[0].status}) at ${String(schedData.recent_runs[0].finished_at || "").slice(0, 19)}`
+                : ""}
+            </small>
+          </div>
+          <div className="row-gap">
+            <button
+              type="button"
+              className="btn-primary"
+              data-testid="scheduler-run-all-btn"
+              disabled={schedBusyKey !== null}
+              onClick={() => runScheduledSync()}
+            >
+              {schedBusyKey === "ALL" ? "Syncing All Feeds..." : "Run Scheduled Sync Now"}
+            </button>
+          </div>
+        </div>
+        {schedMsg && (
+          <div className="mono" style={{ marginTop: 6, fontSize: 12, color: "#cbd5e1" }} data-testid="scheduler-run-msg">
+            {schedMsg}
+          </div>
+        )}
+        <div className="grid-2" style={{ marginTop: 8 }}>
+          {(schedData.feeds || []).map((fd: any) => {
+            const st = String(fd.status || "NEEDS DATA");
+            const badgeCls =
+              st === "OK"
+                ? "badge-green"
+                : st === "PARTIAL"
+                  ? "badge-amber"
+                  : "badge-red";
+            const lagSample = (fd.lagging_sample || [])
+              .slice(0, 3)
+              .map((x: any) => `${x.symbol}:${x.latest_actual_obs}`)
+              .join(", ");
+            return (
+              <div
+                key={fd.feed_key}
+                className="panel-card"
+                data-testid={`sched-feed-${fd.feed_key}`}
+                style={{ padding: 8, background: "#070c11" }}
+              >
+                <div className="row-between">
+                  <div>
+                    <strong style={{ fontSize: 12 }}>{fd.label}</strong>
+                    <small className="mono" style={{ display: "block", color: "#94a3b8" }}>
+                      Source: {fd.source}
+                    </small>
+                  </div>
+                  <div className="row-gap">
+                    <span className={`badge ${badgeCls}`} data-testid={`sched-status-${fd.feed_key}`}>{st}</span>
+                    <button
+                      type="button"
+                      className="btn-xs"
+                      disabled={schedBusyKey !== null}
+                      onClick={() => runScheduledSync([fd.feed_key])}
+                    >
+                      {schedBusyKey === fd.feed_key ? "Syncing..." : "Sync"}
+                    </button>
+                  </div>
+                </div>
+                <small className="mono" style={{ display: "block", marginTop: 4, color: "#cbd5e1" }}>
+                  Frequency: {fd.frequency} · Rows: {fmtNum(fd.persisted_rows, 0)} · Latest Obs: {fd.latest_actual_observation || "—"}
+                </small>
+                <small className="mono" style={{ display: "block", color: "#64748b" }}>
+                  Last Success Fetch: {fd.last_successful_fetch ? String(fd.last_successful_fetch).slice(0, 19) : "never"} · Next Run (IST): {fd.next_run_ist ? String(fd.next_run_ist).slice(0, 19) : "—"}
+                </small>
+                {lagSample && (
+                  <small className="mono" style={{ display: "block", color: "#f59e0b" }}>
+                    Lagging symbol(s): {lagSample}
+                  </small>
+                )}
+                {fd.last_error && (
+                  <small className="mono" style={{ display: "block", color: st === "TOKEN_EXPIRED" || st === "FAILED" ? "#f87171" : "#fbbf24" }}>
+                    {fd.failure_kind ? `[${fd.failure_kind}] ` : ""}{fd.last_error}
+                  </small>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
 
       {/* Independent Per-Source Readiness & Retries (F8) */}

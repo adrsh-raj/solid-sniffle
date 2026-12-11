@@ -6,6 +6,7 @@ import importlib.metadata
 import os
 import sys
 import tempfile
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -594,34 +595,74 @@ _MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "007_feed_scheduler_state",
+        """
+        CREATE TABLE IF NOT EXISTS feed_sync_state(
+            feed_key VARCHAR,
+            source_key VARCHAR,
+            instrument_id VARCHAR,
+            timeframe VARCHAR,
+            frequency VARCHAR,
+            last_attempt_at VARCHAR,
+            last_success_at VARCHAR,
+            latest_actual_obs VARCHAR,
+            next_run_at VARCHAR,
+            status VARCHAR,
+            failure_kind VARCHAR,
+            last_error VARCHAR,
+            rows_added BIGINT,
+            missed_periods_recovered INTEGER,
+            details_json VARCHAR,
+            updated_at VARCHAR,
+            PRIMARY KEY (feed_key, source_key, instrument_id, timeframe)
+        );
+        CREATE TABLE IF NOT EXISTS scheduler_runs(
+            run_id VARCHAR PRIMARY KEY,
+            trigger_kind VARCHAR,
+            started_at VARCHAR,
+            finished_at VARCHAR,
+            status VARCHAR,
+            feeds_attempted INTEGER,
+            feeds_succeeded INTEGER,
+            feeds_failed INTEGER,
+            missed_recovered INTEGER,
+            summary_json VARCHAR
+        );
+        """,
+    ),
 ]
 
 
+_MIGRATION_LOCK = threading.Lock()
+
+
 def apply_migrations(db: duckdb.DuckDBPyConnection) -> list[str]:
-    db.execute(
-        "CREATE TABLE IF NOT EXISTS schema_migrations(version VARCHAR PRIMARY KEY, applied_at VARCHAR)"
-    )
-    applied_rows = {r[0] for r in db.execute("SELECT version FROM schema_migrations").fetchall()}
-    newly_applied: list[str] = []
-    for version, ddl in _MIGRATIONS:
-        if version in applied_rows:
-            continue
-        db.execute("BEGIN TRANSACTION")
-        try:
-            for stmt in ddl.strip().split(";"):
-                sql = stmt.strip()
-                if sql:
-                    db.execute(sql)
-            db.execute(
-                "INSERT INTO schema_migrations VALUES (?, ?)",
-                [version, datetime.now(UTC).isoformat()],
-            )
-            db.execute("COMMIT")
-            newly_applied.append(version)
-        except Exception:
-            db.execute("ROLLBACK")
-            raise
-    return newly_applied
+    with _MIGRATION_LOCK:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS schema_migrations(version VARCHAR PRIMARY KEY, applied_at VARCHAR)"
+        )
+        applied_rows = {r[0] for r in db.execute("SELECT version FROM schema_migrations").fetchall()}
+        newly_applied: list[str] = []
+        for version, ddl in _MIGRATIONS:
+            if version in applied_rows:
+                continue
+            db.execute("BEGIN TRANSACTION")
+            try:
+                for stmt in ddl.strip().split(";"):
+                    sql = stmt.strip()
+                    if sql:
+                        db.execute(sql)
+                db.execute(
+                    "INSERT INTO schema_migrations VALUES (?, ?)",
+                    [version, datetime.now(UTC).isoformat()],
+                )
+                db.execute("COMMIT")
+                newly_applied.append(version)
+            except Exception:
+                db.execute("ROLLBACK")
+                raise
+        return newly_applied
 
 
 def connect(root: Path | None = None) -> duckdb.DuckDBPyConnection:

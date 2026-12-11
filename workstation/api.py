@@ -166,6 +166,9 @@ async def lifespan(app):
     with data.database():
         pass
     jobs.recover_interrupted_jobs(data.ROOT)
+    from .data_layer.scheduler import maybe_schedule_startup_catchup
+
+    maybe_schedule_startup_catchup(data.ROOT)
     yield
 
 

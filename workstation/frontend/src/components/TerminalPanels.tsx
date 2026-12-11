@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtInr, fmtNum } from "../api";
+import { formatFeedDate } from "../feedDates";
 import { Dataset } from "./DataFeeds";
 import { EChartBox } from "./EChartBox";
 import { VirtualGrid } from "./VirtualGrid";
@@ -1241,6 +1242,7 @@ export function DataRegistryPanel({
     }
   }
 
+  const latestRun = schedData.recent_runs?.[0];
   const latestJob = dlJobs[0] || null;
   const pct = latestJob && latestJob.total_instruments > 0
     ? Math.round(((latestJob.completed_instruments + latestJob.failed_instruments) / latestJob.total_instruments) * 100)
@@ -1255,6 +1257,12 @@ export function DataRegistryPanel({
             <button type="button" disabled={busy} onClick={triggerIncremental}>Incremental Update</button>
             <button type="button" className="btn-primary" onClick={refreshRegistries}>Load Registries</button>
           </div>
+        </div>
+
+        <div className="kpi-strip" style={{ marginTop: 8 }} aria-label="Data and sync dates">
+          <div className="kpi-box"><small>SELECTED DATASET THROUGH</small><b>{formatFeedDate(activeDataset?.last, activeDataset?.frequency === "1d")}</b></div>
+          <div className="kpi-box"><small>{latestRun && !latestRun.finished_at ? "LAST SYNC STARTED" : "LAST SYNC FINISHED"}</small><b>{formatFeedDate(latestRun?.finished_at || latestRun?.started_at)}</b>{latestRun && <small>{latestRun.status}</small>}</div>
+          <div className="kpi-box"><small>NEXT SCHEDULED SYNC</small><b>{formatFeedDate(schedData.next_scheduled_run_ist)}</b></div>
         </div>
 
         {summary && (
@@ -1411,10 +1419,7 @@ export function DataRegistryPanel({
           <div>
             <h3>Configured Feed Auto-Refresh &amp; Per-Feed Watermarks</h3>
             <small className="mono" style={{ color: "#94a3b8" }}>
-              Next IST Slot: {schedData.next_scheduled_run_ist || "—"} · Tracked Symbol/TF Watermarks: {schedData.tracked_instrument_watermarks ?? 0}
-              {(schedData.recent_runs || [])[0]
-                ? ` · Last Run: ${schedData.recent_runs[0].trigger_kind} (${schedData.recent_runs[0].status}) at ${String(schedData.recent_runs[0].finished_at || "").slice(0, 19)}`
-                : ""}
+              Tracked Symbol/TF Watermarks: {schedData.tracked_instrument_watermarks ?? 0}
             </small>
           </div>
           <div className="row-gap">
@@ -1474,10 +1479,10 @@ export function DataRegistryPanel({
                   </div>
                 </div>
                 <small className="mono" style={{ display: "block", marginTop: 4, color: "#cbd5e1" }}>
-                  Frequency: {fd.frequency} · Rows: {fmtNum(fd.persisted_rows, 0)} · Latest Obs: {fd.latest_actual_observation || "—"}
+                  Frequency: {fd.frequency} · Rows: {fmtNum(fd.persisted_rows, 0)} · Latest Obs: {formatFeedDate(fd.latest_actual_observation)}
                 </small>
                 <small className="mono" style={{ display: "block", color: "#64748b" }}>
-                  Last Success Fetch: {fd.last_successful_fetch ? String(fd.last_successful_fetch).slice(0, 19) : "never"} · Next Run (IST): {fd.next_run_ist ? String(fd.next_run_ist).slice(0, 19) : "—"}
+                  Last Success Fetch: {formatFeedDate(fd.last_successful_fetch)} · Next Run (IST): {formatFeedDate(schedData.next_scheduled_run_ist)}
                 </small>
                 {lagSample && (
                   <small className="mono" style={{ display: "block", color: "#f59e0b" }}>

@@ -631,6 +631,93 @@ _MIGRATIONS: list[tuple[str, str]] = [
         );
         """,
     ),
+    (
+        "008_research_explorer_learning",
+        """
+        CREATE TABLE IF NOT EXISTS research_runs(
+            run_id VARCHAR PRIMARY KEY,
+            question VARCHAR,
+            intent VARCHAR,
+            plan_json VARCHAR,
+            result_json VARCHAR,
+            model_version VARCHAR,
+            planner_mode VARCHAR,
+            status VARCHAR,
+            queried_at_ist VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS web_evidence_cache(
+            evidence_id VARCHAR PRIMARY KEY,
+            query VARCHAR,
+            url VARCHAR,
+            normalized_url VARCHAR,
+            publisher VARCHAR,
+            title VARCHAR,
+            retrieval_path VARCHAR,
+            retrieved_at VARCHAR,
+            published_at VARCHAR,
+            publication_date_known BOOLEAN,
+            observation_period VARCHAR,
+            page_or_table_ref VARCHAR,
+            passage_excerpt VARCHAR,
+            figure_vs_commentary VARCHAR,
+            raw_sha256 VARCHAR,
+            cache_path VARCHAR,
+            state VARCHAR,
+            eligible_for_numerical_analysis BOOLEAN,
+            rejection_reason VARCHAR,
+            changed_from_sha256 VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS research_feedback(
+            feedback_id VARCHAR PRIMARY KEY,
+            run_id VARCHAR,
+            disputed_claim VARCHAR,
+            expected_correction VARCHAR,
+            evidence_ref VARCHAR,
+            category VARCHAR,
+            question VARCHAR,
+            model_version VARCHAR,
+            review_state VARCHAR,
+            reviewer_role VARCHAR,
+            review_notes VARCHAR,
+            split VARCHAR,
+            duplicate_group VARCHAR,
+            submitted_at VARCHAR,
+            reviewed_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS training_examples(
+            example_id VARCHAR PRIMARY KEY,
+            feedback_id VARCHAR,
+            category VARCHAR,
+            prompt VARCHAR,
+            ideal_response_json VARCHAR,
+            evidence_ref VARCHAR,
+            split VARCHAR,
+            duplicate_group VARCHAR,
+            approved_by VARCHAR,
+            exported_count INTEGER,
+            created_at VARCHAR,
+            last_exported_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS learning_events(
+            event_id VARCHAR PRIMARY KEY,
+            event_type VARCHAR,
+            details_json VARCHAR,
+            created_at VARCHAR
+        );
+        CREATE TABLE IF NOT EXISTS eval_baselines(
+            eval_id VARCHAR PRIMARY KEY,
+            suite_name VARCHAR,
+            model_version VARCHAR,
+            total_cases INTEGER,
+            passed_cases INTEGER,
+            failure_counts_json VARCHAR,
+            metrics_json VARCHAR,
+            split VARCHAR,
+            created_at VARCHAR
+        );
+        """,
+    ),
 ]
 
 

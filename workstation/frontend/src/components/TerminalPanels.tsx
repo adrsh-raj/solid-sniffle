@@ -3,6 +3,7 @@ import { api, fmtInr, fmtNum } from "../api";
 import { formatFeedDate } from "../feedDates";
 import { Dataset } from "./DataFeeds";
 import { EChartBox } from "./EChartBox";
+import { ResearchExplorerView } from "./ResearchExplorerView";
 import { VirtualGrid } from "./VirtualGrid";
 
 export function SignalLabPanel({
@@ -1049,6 +1050,9 @@ export function DataRegistryPanel({
   const [askExplainLoading, setAskExplainLoading] = useState(false);
   const askSeqRef = useRef(0);
   const askExplainSeqRef = useRef(0);
+  const askAbortRef = useRef<AbortController | null>(null);
+  const askOptsRef = useRef<{ variant_overrides?: Record<string, string>; lag_days?: number; alignment?: string }>({});
+  const lastAskQuestionRef = useRef("");
   const zipInputRef = useRef<HTMLInputElement>(null);
 
   async function refreshInventory() {
@@ -1149,32 +1153,64 @@ export function DataRegistryPanel({
     }
   }
 
-  async function submitAskQuestion(overrideQuestion?: string) {
+  async function submitAskQuestion(
+    overrideQuestion?: string,
+    opts?: { variant_overrides?: Record<string, string>; lag_days?: number; alignment?: string }
+  ) {
     const qText = (overrideQuestion !== undefined ? overrideQuestion : askInput).trim();
+    const isNewQuestion = qText !== lastAskQuestionRef.current;
     if (overrideQuestion !== undefined) {
       setAskInput(overrideQuestion);
+      askOptsRef.current = opts || {};
+    } else if (isNewQuestion && !opts) {
+      // Clear prior question's variant/lag overrides when typing a new question
+      askOptsRef.current = {};
+    } else if (opts) {
+      askOptsRef.current = {
+        ...askOptsRef.current,
+        ...opts,
+        variant_overrides: {
+          ...(askOptsRef.current.variant_overrides || {}),
+          ...(opts.variant_overrides || {}),
+        },
+      };
     }
     if (!qText) {
       setAskError("Please enter a question or click one of the example questions.");
       return;
     }
+    lastAskQuestionRef.current = qText;
+    if (askAbortRef.current) {
+      askAbortRef.current.abort();
+    }
+    const ctrl = new AbortController();
+    askAbortRef.current = ctrl;
     const seq = ++askSeqRef.current;
     askExplainSeqRef.current += 1;
     setAskError("");
     setAskLoading(true);
     setAskExplainLoading(false);
     setAskExplain(null);
-    setAskResult(null);
+    if (!opts) {
+      setAskResult(null);
+    }
     try {
+      const effOpts = opts ? askOptsRef.current : (overrideQuestion !== undefined ? (opts || {}) : askOptsRef.current);
       const res = await api<any>("market/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: qText }),
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          question: qText,
+          variant_overrides: effOpts.variant_overrides || undefined,
+          lag_days: effOpts.lag_days ?? 0,
+          alignment: effOpts.alignment ?? "same_calendar_date",
+        }),
       });
       if (seq !== askSeqRef.current) return;
       setAskResult(res);
-    } catch (e) {
-      if (seq !== askSeqRef.current) return;
+    } catch (e: any) {
+      if (seq !== askSeqRef.current || e?.name === "AbortError") return;
       setAskError(`Ask request failed: ${String(e)}`);
     } finally {
       if (seq === askSeqRef.current) {
@@ -1357,7 +1393,11 @@ export function DataRegistryPanel({
     }
   }
 
-  const latestRun = schedData.recent_runs?.[0];
+  const latestRun =
+    schedData.authoritative_last_run ||
+    (schedData.recent_runs || []).find((r: any) => !r.clock_anomaly && r.finished_at) ||
+    schedData.recent_runs?.[0];
+  const clockAnomalyCount = Number(schedData.clock_anomaly_count || 0);
   const latestJob = dlJobs[0] || null;
   const pct = latestJob && latestJob.total_instruments > 0
     ? Math.round(((latestJob.completed_instruments + latestJob.failed_instruments) / latestJob.total_instruments) * 100)
@@ -1376,7 +1416,16 @@ export function DataRegistryPanel({
 
         <div className="kpi-strip" style={{ marginTop: 8 }} aria-label="Data and sync dates">
           <div className="kpi-box"><small>SELECTED DATASET THROUGH</small><b>{formatFeedDate(activeDataset?.last, activeDataset?.frequency === "1d")}</b></div>
-          <div className="kpi-box"><small>{latestRun && !latestRun.finished_at ? "LAST SYNC STARTED" : "LAST SYNC FINISHED"}</small><b>{formatFeedDate(latestRun?.finished_at || latestRun?.started_at)}</b>{latestRun && <small>{latestRun.status}</small>}</div>
+          <div className="kpi-box">
+            <small>{latestRun && !latestRun.finished_at ? "LAST SYNC STARTED" : "LAST SYNC FINISHED"}</small>
+            <b data-testid="top-last-sync-finished">{formatFeedDate(latestRun?.finished_at || latestRun?.started_at)}</b>
+            {latestRun && <small>{latestRun.status}</small>}
+            {clockAnomalyCount > 0 && (
+              <small style={{ color: "#fbbf24" }} data-testid="top-clock-anomaly-badge">
+                ⚠ {clockAnomalyCount} skewed audit record excluded
+              </small>
+            )}
+          </div>
           <div className="kpi-box"><small>NEXT SCHEDULED SYNC</small><b>{formatFeedDate(schedData.next_scheduled_run_ist)}</b></div>
         </div>
 
@@ -1505,7 +1554,11 @@ export function DataRegistryPanel({
               <span className="badge badge-cyan">READ-ONLY SQL · PYTHON</span>
               {askResult?.intent && askResult.intent !== "unsupported" && (
                 <span className="badge badge-green" data-testid="ask-intent-badge">
-                  {askResult.intent === "daily_fii_coverage" ? "TOOL A · COVERAGE" : "TOOL B · EVENT STUDY"}
+                  {askResult.intent === "daily_fii_coverage"
+                    ? "TOOL A · COVERAGE"
+                    : askResult.intent === "research_explorer"
+                    ? "RESEARCH EXPLORER · MULTI-SERIES"
+                    : "TOOL B · EVENT STUDY"}
                 </span>
               )}
             </div>
@@ -1560,6 +1613,22 @@ export function DataRegistryPanel({
             >
               After FII net selling, how often did Nifty 50 fall the next trading day?
             </button>
+            <button
+              type="button"
+              className="btn-xs"
+              data-testid="ask-example-flagship-commodities"
+              onClick={() => submitAskQuestion("FII selling aur commodities ke beech koi relation hai? Crude aur gold check karo. Rupee ka bhi role ho sakta hai?")}
+            >
+              FII selling vs Crude, Gold &amp; Rupee?
+            </button>
+            <button
+              type="button"
+              className="btn-xs"
+              data-testid="ask-example-crude-usdinr"
+              onClick={() => submitAskQuestion("What is the relationship between Brent crude oil and USD/INR?")}
+            >
+              Brent Crude vs USD/INR?
+            </button>
           </div>
 
           {askLoading && (
@@ -1592,7 +1661,16 @@ export function DataRegistryPanel({
                 </span>
               </div>
 
-              {askResult.intent === "unsupported" ? (
+              {askResult.intent === "research_explorer" ? (
+                <ResearchExplorerView
+                  result={askResult}
+                  askExplain={askExplain}
+                  askExplainLoading={askExplainLoading}
+                  onExplainWithQwen={explainAskResultWithQwen}
+                  onRerunOptions={(opts) => submitAskQuestion(undefined, opts)}
+                  onError={onError}
+                />
+              ) : askResult.intent === "unsupported" ? (
                 <div style={{ marginTop: 8 }}>
                   <small style={{ display: "block", color: "#94a3b8", marginBottom: 4 }}>
                     Supported questions you can click:

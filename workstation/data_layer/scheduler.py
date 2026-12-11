@@ -167,6 +167,75 @@ def _parse_iso_ist(raw: str | None) -> datetime | None:
     return dt.astimezone(IST)
 
 
+def classify_and_select_scheduler_runs(
+    raw_runs: list[dict[str, Any]],
+    *,
+    now_ist: datetime | None = None,
+    skew_tolerance_seconds: int = 120,
+) -> dict[str, Any]:
+    """Flag future-dated or clock-skewed scheduler audit rows without mutating them, and select authoritative last sync."""
+    ref_ist = now_ist.astimezone(IST) if now_ist else datetime.now(IST)
+    tol = timedelta(seconds=max(0, int(skew_tolerance_seconds)))
+
+    ordered = sorted(
+        [dict(r) for r in raw_runs],
+        key=lambda r: int(r.get("rowid") if r.get("rowid") is not None else 0),
+    )
+    parsed_start: list[datetime | None] = [_parse_iso_ist(r.get("started_at")) for r in ordered]
+    parsed_fin: list[datetime | None] = [_parse_iso_ist(r.get("finished_at")) for r in ordered]
+
+    annotated: list[dict[str, Any]] = []
+    for idx, row in enumerate(ordered):
+        s_dt = parsed_start[idx]
+        f_dt = parsed_fin[idx]
+        reasons: list[str] = []
+        if s_dt is not None and s_dt > ref_ist + tol:
+            reasons.append(f"started_at ({row.get('started_at')}) exceeds wall-clock time")
+        if f_dt is not None and f_dt > ref_ist + tol:
+            reasons.append(f"finished_at ({row.get('finished_at')}) exceeds wall-clock time")
+        if s_dt is not None:
+            for later_idx in range(idx + 1, len(ordered)):
+                later_s = parsed_start[later_idx]
+                if later_s is not None and later_s + tol < s_dt:
+                    reasons.append(
+                        f"pre-NTP clock inversion: timestamp precedes later-recorded run {ordered[later_idx].get('run_id')} ({ordered[later_idx].get('started_at')})"
+                    )
+                    break
+        row_copy = {k: v for k, v in row.items() if k != "rowid"}
+        row_copy["_rowid"] = int(row.get("rowid") if row.get("rowid") is not None else idx)
+        row_copy["_sort_dt"] = f_dt or s_dt or datetime.min.replace(tzinfo=IST)
+        row_copy["clock_anomaly"] = bool(reasons)
+        row_copy["anomaly_reason"] = "; ".join(reasons) if reasons else None
+        annotated.append(row_copy)
+
+    valid_completed = [
+        r
+        for r in annotated
+        if not r["clock_anomaly"] and str(r.get("status") or "") in ("OK", "PARTIAL") and r.get("finished_at")
+    ]
+    valid_completed.sort(key=lambda r: (r["_sort_dt"], r["_rowid"]), reverse=True)
+    auth_raw = valid_completed[0] if valid_completed else None
+    authoritative_last_run = (
+        {k: v for k, v in auth_raw.items() if not k.startswith("_")}
+        if auth_raw is not None
+        else None
+    )
+
+    recent_sorted = sorted(
+        annotated,
+        key=lambda r: (0 if r["clock_anomaly"] else 1, r["_sort_dt"], r["_rowid"]),
+        reverse=True,
+    )
+    cleaned_recent = [{k: v for k, v in r.items() if not k.startswith("_")} for r in recent_sorted]
+    anomalies = [r for r in cleaned_recent if r["clock_anomaly"]]
+    return {
+        "authoritative_last_run": authoritative_last_run,
+        "clock_anomaly_count": len(anomalies),
+        "clock_anomaly_runs": anomalies,
+        "recent_runs": cleaned_recent,
+    }
+
+
 def count_missed_scheduled_slots(
     last_success_at: str | None,
     *,
@@ -853,10 +922,26 @@ def recover_missed_runs(
     resolved_root = Path(root) if root is not None else get_root()
     ref_ist = now_ist.astimezone(IST) if now_ist else datetime.now(IST)
     with connect(resolved_root) as db:
-        last_run = db.execute(
-            "SELECT max(finished_at) FROM scheduler_runs WHERE status IN ('OK', 'PARTIAL')"
-        ).fetchone()
-    last_fin = last_run[0] if last_run else None
+        raw_runs = [
+            {
+                "rowid": r[0],
+                "run_id": r[1],
+                "trigger_kind": r[2],
+                "started_at": r[3],
+                "finished_at": r[4],
+                "status": r[5],
+                "feeds_attempted": int(r[6] or 0),
+                "feeds_succeeded": int(r[7] or 0),
+                "feeds_failed": int(r[8] or 0),
+                "missed_recovered": int(r[9] or 0),
+            }
+            for r in db.execute(
+                "SELECT rowid, run_id, trigger_kind, started_at, finished_at, status, feeds_attempted, feeds_succeeded, feeds_failed, missed_recovered FROM scheduler_runs ORDER BY rowid DESC LIMIT 50"
+            ).fetchall()
+        ]
+    sel = classify_and_select_scheduler_runs(raw_runs, now_ist=ref_ist)
+    auth_run = sel.get("authoritative_last_run")
+    last_fin = auth_run.get("finished_at") if auth_run else None
     missed = count_missed_scheduled_slots(last_fin, now_ist=ref_ist)
     if not missed:
         return {
@@ -1066,22 +1151,25 @@ def get_scheduler_status(*, root: Path | None = None) -> dict[str, Any]:
                     "details": json.loads(r[14]) if r[14] else {},
                 }
 
-        runs = [
+        raw_runs = [
             {
-                "run_id": r[0],
-                "trigger_kind": r[1],
-                "started_at": r[2],
-                "finished_at": r[3],
-                "status": r[4],
-                "feeds_attempted": int(r[5] or 0),
-                "feeds_succeeded": int(r[6] or 0),
-                "feeds_failed": int(r[7] or 0),
-                "missed_recovered": int(r[8] or 0),
+                "rowid": r[0],
+                "run_id": r[1],
+                "trigger_kind": r[2],
+                "started_at": r[3],
+                "finished_at": r[4],
+                "status": r[5],
+                "feeds_attempted": int(r[6] or 0),
+                "feeds_succeeded": int(r[7] or 0),
+                "feeds_failed": int(r[8] or 0),
+                "missed_recovered": int(r[9] or 0),
             }
             for r in db.execute(
-                "SELECT run_id, trigger_kind, started_at, finished_at, status, feeds_attempted, feeds_succeeded, feeds_failed, missed_recovered FROM scheduler_runs ORDER BY started_at DESC LIMIT 10"
+                "SELECT rowid, run_id, trigger_kind, started_at, finished_at, status, feeds_attempted, feeds_succeeded, feeds_failed, missed_recovered FROM scheduler_runs ORDER BY rowid DESC LIMIT 50"
             ).fetchall()
         ]
+        sel_runs = classify_and_select_scheduler_runs(raw_runs, now_ist=now_ist)
+        runs = sel_runs["recent_runs"][:10]
         tracked_inst_count = int(
             db.execute("SELECT count(*) FROM feed_sync_state WHERE instrument_id != '__FEED__'").fetchone()[0] or 0
         )
@@ -1144,6 +1232,9 @@ def get_scheduler_status(*, root: Path | None = None) -> dict[str, Any]:
         "tracked_instrument_watermarks": tracked_inst_count,
         "feeds": feeds_out,
         "recent_runs": runs,
+        "authoritative_last_run": sel_runs["authoritative_last_run"],
+        "clock_anomaly_count": sel_runs["clock_anomaly_count"],
+        "clock_anomaly_runs": sel_runs["clock_anomaly_runs"],
     }
 
 

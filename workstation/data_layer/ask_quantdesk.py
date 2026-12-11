@@ -210,6 +210,17 @@ def classify_ask_question(question: str) -> dict[str, Any]:
             "supported_examples": list(SUPPORTED_EXAMPLE_QUESTIONS),
         }
 
+    # Research Explorer: multi-series commodities / FX / macro / filing / cross-asset questions
+    from .research_explorer import is_research_explorer_question
+
+    if is_research_explorer_question(q):
+        return {
+            "intent": "research_explorer",
+            "reason": "Matched multi-series Research Explorer workflow.",
+            "normalized_question": q,
+            "supported_examples": list(SUPPORTED_EXAMPLE_QUESTIONS),
+        }
+
     if has_fii and not has_coverage and not (has_nifty and has_selling):
         return _unsupported(
             "Mentioning FII alone is ambiguous. Choose whether you want verified daily FII coverage history or the Nifty 50 next-session decline study after FII selling."
@@ -924,16 +935,18 @@ def run_fii_selling_nifty_decline_tool(
         elif single_obs:
             status = "ok"
             answer = (
-                f"Single observation ({frac_txt}, {rate_pct:.2f}%): across {matched} matched FII net-selling day "
+                f"Single observation ({frac_txt}, {rate_pct:.2f}%): FPIs/FIIs had net outflows on {matched} matched day "
                 f"({matched_samples[0]['selling_session']} -> {matched_samples[0]['next_session']}), "
-                f"Nifty 50 declined {decline_count} time under {chosen_venue}. Treat {frac_txt} strictly as a single observation."
+                f"and Nifty 50 Index supplied the next-session return, declining {decline_count} time under {chosen_venue}. "
+                f"Treat {frac_txt} strictly as a single observation."
             )
             limitations.insert(0, f"Single observation only ({frac_txt}): sample size N=1 has no statistical reliability.")
         else:
             status = "ok"
             answer = (
-                f"Nifty 50 Index fell the next NSE trading session after FII net selling in "
-                f"{frac_txt} matched selling days ({rate_pct:.2f}%), across {usable_range} using {chosen_venue}."
+                f"FPIs/FIIs had net outflows (net selling) on {matched} matched sessions, and Nifty 50 Index supplied "
+                f"the next-session index return, falling in {frac_txt} matched selling days ({rate_pct:.2f}%) across "
+                f"{usable_range} using {chosen_venue}."
             )
 
         result_obj = {
@@ -941,6 +954,10 @@ def run_fii_selling_nifty_decline_tool(
             "available_venues": available_venues,
             "venue_fallback_used": venue_fallback_used,
             "venue_fallback_note": venue_fallback_note,
+            "entity_roles": {
+                "cash_flow_entity": "FPIs / FIIs (recorded daily net outflows / net selling in INR crore)",
+                "price_return_entity": f"{NIFTY50_INDEX_INSTRUMENT_ID} (supplied next-session index close & return)",
+            },
             "index_series": {
                 "instrument_id": NIFTY50_INDEX_INSTRUMENT_ID,
                 "symbol": NIFTY50_INDEX_SYMBOL,
@@ -977,8 +994,9 @@ def run_fii_selling_nifty_decline_tool(
             db_summary = answer
         else:
             db_summary = (
-                f"Verified SQL/Python records show {decline_count}/{matched} ({rate_pct:.2f}%) matched FII net-selling days "
-                f"were followed by a next-session Nifty 50 Index decline ({usable_range}, venue {chosen_venue})."
+                f"Verified SQL/Python records show FPIs/FIIs had {matched} matched net-outflow days while Nifty 50 Index "
+                f"supplied the index return, falling the next NSE session in {decline_count}/{matched} ({rate_pct:.2f}%) "
+                f"({usable_range}, venue {chosen_venue})."
             )
 
         return {
@@ -1028,10 +1046,14 @@ def run_fii_selling_nifty_decline_tool(
 def ask_quantdesk(
     question: str,
     *,
+    variant_overrides: dict[str, str] | None = None,
+    lag_days: int = 0,
+    alignment: str = "same_calendar_date",
+    use_qwen_planner: bool = False,
     db: duckdb.DuckDBPyConnection | None = None,
     root: Path | None = None,
 ) -> dict[str, Any]:
-    """Route read-only user question to Tool A or Tool B, bind cryptographic evidence ID, and cache snapshot."""
+    """Route read-only user question to Tool A, Tool B, or Research Explorer, bind evidence ID, and cache snapshot."""
     route = classify_ask_question(question)
     intent = route["intent"]
     now_ist = datetime.now(IST).isoformat(timespec="seconds")
@@ -1040,6 +1062,18 @@ def ask_quantdesk(
         payload = run_daily_fii_coverage_tool(route["normalized_question"], db=db, root=root)
     elif intent == "nifty_decline_after_fii_selling":
         payload = run_fii_selling_nifty_decline_tool(route["normalized_question"], db=db, root=root)
+    elif intent == "research_explorer":
+        from .research_explorer import explore_research_question
+
+        payload = explore_research_question(
+            route["normalized_question"],
+            variant_overrides=variant_overrides,
+            lag_days=lag_days,
+            alignment=alignment,
+            use_qwen_planner=use_qwen_planner,
+            db=db,
+            root=root,
+        )
     else:
         payload = {
             "intent": "unsupported",
@@ -1060,7 +1094,7 @@ def ask_quantdesk(
     body_for_hash = {
         "intent": payload.get("intent"),
         "status": payload.get("status"),
-        "result": payload.get("result"),
+        "result": payload.get("result") if payload.get("result") is not None else payload.get("target_analyses"),
         "queried_at_ist": payload.get("queried_at_ist"),
     }
     ev_sha = _compute_result_digest(body_for_hash)
@@ -1069,6 +1103,30 @@ def ask_quantdesk(
     payload["evidence_sha256"] = ev_sha
     payload["result_sig"] = _sign_result_id(rid, ev_sha)
     return _cache_verified_ask_result(payload)
+
+
+_INDEX_AS_SELLER_RE = re.compile(
+    r"\b(?:nse_index\|nifty\s*50|nifty\s*50(?:\s+index)?|nifty50|the\s+index|index)\s+"
+    r"(?:had|recorded|saw|registered|showed|experienced|reported|generated|executed)\s+"
+    r"(?:\d+\s+)?(?:fii\s+|fpi\s+)?(?:net\s+)?(?:selling|outflow|outflows)\b|"
+    r"\b(?:nse_index\|nifty\s*50|nifty\s*50(?:\s+index)?|nifty50|the\s+index)\s+(?:net\s+)?sold\b|"
+    r"\b(?:\d+\s+)?(?:selling|outflow)\s+days?\s+(?:of|for|by)\s+(?:nse_index\|nifty\s*50|nifty\s*50(?:\s+index)?|the\s+index)\b|"
+    r"\b(?:fii|fpi)s?\s+(?:supplied\s+the\s+index\s+return|index\s+return\s+was\s+supplied\s+by\s+(?:fii|fpi)s?)\b",
+    re.IGNORECASE,
+)
+
+
+def validate_entity_attribution(text: str) -> str | None:
+    """Reject text that grammatically assigns FPI/FII selling to Nifty 50 Index or vice versa."""
+    if not text:
+        return None
+    m = _INDEX_AS_SELLER_RE.search(text)
+    if m:
+        return (
+            f"Inverted entity attribution detected ({m.group(0)!r}): FPIs/FIIs had net outflows (selling), "
+            f"while Nifty 50 Index supplied the index return; showing Database summary."
+        )
+    return None
 
 
 def _validate_ask_qwen_output(text: str, ask_result: dict[str, Any]) -> str | None:
@@ -1173,6 +1231,11 @@ def _validate_ask_qwen_output(text: str, ask_result: dict[str, Any]) -> str | No
         if bad_dates:
             return f"Model cited date(s) {bad_dates} outside verified study dates; showing Database summary."
 
+        # Check explicit entity attribution before trusting Qwen prose
+        ent_err = validate_entity_attribution(text)
+        if ent_err:
+            return ent_err
+
         # Validate integer tokens outside percentages/dates/times/Nifty 50 name
         allowed_ints: set[int] = {
             50,  # Nifty 50 index name
@@ -1201,6 +1264,15 @@ def _validate_ask_qwen_output(text: str, ask_result: dict[str, Any]) -> str | No
                 return f"Model cited unverified integer {tok} outside computed study fields; showing Database summary."
         return None
 
+    if intent == "research_explorer":
+        ent_err = validate_entity_attribution(text)
+        if ent_err:
+            return ent_err
+        q_date = str(ask_result.get("queried_at_ist") or "")[:10]
+        if q_date and _FUTURE_CLAIM_RE.search(text):
+            return "Model falsely framed historical workspace observations as future dates; showing Database summary."
+        return None
+
     return None
 
 
@@ -1220,7 +1292,7 @@ def explain_ask_result_with_qwen(
     t0 = time.monotonic()
 
     # For missing/insufficient data or unsupported queries, emit factual database limitation directly.
-    if status != "ok" or intent not in ("daily_fii_coverage", "nifty_decline_after_fii_selling"):
+    if status != "ok" or intent not in ("daily_fii_coverage", "nifty_decline_after_fii_selling", "research_explorer"):
         return {
             "result_id": rid,
             "status": "database_summary",
@@ -1255,13 +1327,38 @@ def explain_ask_result_with_qwen(
             "queried_at_ist": ask_result.get("queried_at_ist"),
             "temporal_relation": (ask_result.get("date_context") or {}).get("temporal_relation"),
         }
+    elif intent == "research_explorer":
+        t_analyses = ask_result.get("target_analyses") or {}
+        evidence = {
+            "driver_id": ask_result.get("driver_id"),
+            "targets": {
+                k: {
+                    "n": v.get("matched_count"),
+                    "r": (v.get("stats") or {}).get("pearson_r"),
+                    "rho": (v.get("stats") or {}).get("spearman_rho"),
+                    "p_hac": (v.get("stats") or {}).get("p_value_hac"),
+                    "range": v.get("date_range"),
+                }
+                for k, v in t_analyses.items()
+            },
+            "gold_usd_vs_inr": (
+                {
+                    "usd_r": (ask_result.get("gold_sensitivity") or {}).get("usd_r"),
+                    "inr_r": (ask_result.get("gold_sensitivity") or {}).get("inr_r"),
+                }
+                if ask_result.get("gold_sensitivity")
+                else None
+            ),
+            "queried_at_ist": ask_result.get("queried_at_ist"),
+        }
     else:
         evidence = {
             "venue_used": res.get("venue_used"),
-            "index_series": (res.get("index_series") or {}).get("instrument_id"),
+            "flow_entity_role": "FPIs/FIIs recorded daily net outflows (net selling in INR crore)",
+            "return_entity_role": "NSE_INDEX|Nifty 50 supplied the next-session index return",
             "usable_date_range": res.get("usable_date_range"),
-            "matched_selling_days": res.get("matched_selling_days"),
-            "decline_count": res.get("decline_count"),
+            "fpi_matched_outflow_days": res.get("matched_selling_days"),
+            "nifty_next_day_decline_count": res.get("decline_count"),
             "outcome_fraction": res.get("outcome_fraction"),
             "observed_decline_rate_pct": res.get("observed_decline_rate_pct"),
             "queried_at_ist": ask_result.get("queried_at_ist"),
@@ -1277,7 +1374,11 @@ def explain_ask_result_with_qwen(
         "messages": [
             {
                 "role": "system",
-                "content": "Summarize the JSON in one plain English sentence mentioning counts, dates, and source.",
+                "content": (
+                    "Summarize the JSON in one plain English sentence mentioning counts, dates, source, "
+                    "and explicit roles (FPIs/FIIs had net outflows; Nifty 50 Index supplied the return — "
+                    "never say the index had selling days)."
+                ),
             },
             {
                 "role": "user",

@@ -16,6 +16,21 @@ from .ask_quantdesk import (
     explain_ask_result_with_qwen,
     resolve_cached_ask_result,
 )
+from .learning_loop import (
+    evaluate_learning_baseline,
+    export_approved_training_examples,
+    get_learning_status,
+    review_feedback,
+    submit_feedback,
+)
+from .research_catalog import (
+    get_source_record,
+    inspect_coverage,
+    search_catalog,
+)
+from .research_explorer import explore_research_question
+from .research_statistics import compare_series, run_event_study
+from .web_evidence import find_online_evidence, list_cached_web_evidence
 from .downloader import (
     control_download_job,
     get_download_job,
@@ -593,6 +608,10 @@ def market_fii_cash_coverage_explain_endpoint():
 
 class AskQuantDeskRequest(BaseModel):
     question: str = Field(..., min_length=1, max_length=500)
+    variant_overrides: dict[str, str] | None = None
+    lag_days: int = Field(0, ge=0, le=5)
+    alignment: Literal["same_calendar_date", "strict_prior_available"] = "same_calendar_date"
+    use_qwen_planner: bool = False
 
 
 class AskQuantDeskExplainRequest(BaseModel):
@@ -600,15 +619,67 @@ class AskQuantDeskExplainRequest(BaseModel):
     ask_result: dict[str, Any] | None = None
 
 
+class ResearchCompareRequest(BaseModel):
+    x_series_id: str
+    y_series_id: str
+    control_series_id: str | None = None
+    lag_days: int = Field(0, ge=0, le=5)
+    alignment: Literal["same_calendar_date", "strict_prior_available"] = "same_calendar_date"
+
+
+class ResearchEventStudyRequest(BaseModel):
+    trigger_series_id: str
+    target_series_id: str
+    condition: Literal["negative", "positive"] = "negative"
+    threshold: float = 0.0
+    horizon_lag: int = Field(0, ge=0, le=5)
+
+
+class ResearchCoverageRequest(BaseModel):
+    series_ids: list[str] = Field(..., min_length=1, max_length=12)
+    start_date: str | None = None
+    end_date: str | None = None
+
+
+class FindEvidenceRequest(BaseModel):
+    query: str = Field(..., min_length=1, max_length=300)
+    direct_urls: list[str] | None = None
+    use_tavily_if_configured: bool = True
+
+
+class ResearchFeedbackRequest(BaseModel):
+    run_id: str = Field(..., min_length=1, max_length=64)
+    disputed_claim: str = Field(..., min_length=1, max_length=600)
+    expected_correction: str = Field(..., min_length=1, max_length=600)
+    evidence_ref: str = ""
+    category: Literal["series_selection", "tool_args", "insufficient_data", "entity_role", "grounded_hypothesis"] = "entity_role"
+    question: str = ""
+    model_version: str = "qwen3:4b"
+
+
+class ReviewFeedbackRequest(BaseModel):
+    decision: Literal["approved", "rejected"]
+    reviewer_role: str = Field(..., min_length=1, max_length=64)
+    review_notes: str = ""
+
+
 @router.post("/market/ask")
 def market_ask_quantdesk_endpoint(req: AskQuantDeskRequest):
-    """Read-only intent-routed research Q&A (daily FII coverage + Nifty 50 next-session decline after FII selling)."""
+    """Read-only intent-routed research Q&A (coverage, FII/Nifty event study, and multi-series Research Explorer)."""
     q = req.question.strip()
     if not q:
         raise HTTPException(422, "Question cannot be empty.")
     try:
         with data.database() as db:
-            return ask_quantdesk(q, db=db, root=data.ROOT)
+            return ask_quantdesk(
+                q,
+                variant_overrides=req.variant_overrides,
+                lag_days=req.lag_days,
+                alignment=req.alignment,
+                use_qwen_planner=req.use_qwen_planner,
+                db=db,
+                root=data.ROOT,
+            )
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -625,6 +696,159 @@ def market_ask_quantdesk_explain_endpoint(req: AskQuantDeskExplainRequest):
         "evidence_sha256": resolved.get("evidence_sha256"),
         "explanation": explanation,
     }
+
+
+@router.get("/market/research/catalog")
+def market_research_catalog_endpoint(q: str = Query(""), research_only: bool = Query(False)):
+    with data.database() as db:
+        return {"series": search_catalog(q, research_only=research_only, db=db, root=data.ROOT)}
+
+
+@router.post("/market/research/coverage")
+def market_research_coverage_endpoint(req: ResearchCoverageRequest):
+    try:
+        with data.database() as db:
+            return inspect_coverage(req.series_ids, start_date=req.start_date, end_date=req.end_date, db=db, root=data.ROOT)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/market/research/compare")
+def market_research_compare_endpoint(req: ResearchCompareRequest):
+    try:
+        with data.database() as db:
+            return compare_series(
+                req.x_series_id,
+                req.y_series_id,
+                control_series_id=req.control_series_id,
+                lag_days=req.lag_days,
+                alignment=req.alignment,
+                db=db,
+                root=data.ROOT,
+            )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/market/research/event-study")
+def market_research_event_study_endpoint(req: ResearchEventStudyRequest):
+    try:
+        with data.database() as db:
+            return run_event_study(
+                req.trigger_series_id,
+                req.target_series_id,
+                condition=req.condition,
+                threshold=req.threshold,
+                horizon_lag=req.horizon_lag,
+                db=db,
+                root=data.ROOT,
+            )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/market/research/source-record")
+def market_research_source_record_endpoint(series_id: str = Query(...), date: str = Query(...)):
+    try:
+        with data.database() as db:
+            return get_source_record(series_id, date, db=db, root=data.ROOT)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/market/research/explore")
+def market_research_explore_endpoint(req: AskQuantDeskRequest):
+    q = req.question.strip()
+    if not q:
+        raise HTTPException(422, "Question cannot be empty.")
+    try:
+        with data.database() as db:
+            return explore_research_question(
+                q,
+                variant_overrides=req.variant_overrides,
+                lag_days=req.lag_days,
+                alignment=req.alignment,
+                use_qwen_planner=req.use_qwen_planner,
+                db=db,
+                root=data.ROOT,
+            )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/market/research/find-evidence")
+def market_research_find_evidence_endpoint(req: FindEvidenceRequest):
+    with data.database() as db:
+        return find_online_evidence(
+            req.query,
+            direct_urls=req.direct_urls,
+            use_tavily_if_configured=req.use_tavily_if_configured,
+            db=db,
+            root=data.ROOT,
+        )
+
+
+@router.get("/market/research/evidence-cache")
+def market_research_evidence_cache_endpoint(limit: int = Query(20, ge=1, le=100)):
+    with data.database() as db:
+        return {"items": list_cached_web_evidence(limit=limit, db=db, root=data.ROOT)}
+
+
+@router.get("/market/research/learning")
+def market_research_learning_status_endpoint():
+    with data.database() as db:
+        return get_learning_status(db=db, root=data.ROOT)
+
+
+@router.post("/market/research/learning/feedback")
+def market_research_submit_feedback_endpoint(req: ResearchFeedbackRequest):
+    try:
+        with data.database() as db:
+            return submit_feedback(
+                run_id=req.run_id,
+                disputed_claim=req.disputed_claim,
+                expected_correction=req.expected_correction,
+                evidence_ref=req.evidence_ref,
+                category=req.category,
+                question=req.question,
+                model_version=req.model_version,
+                db=db,
+                root=data.ROOT,
+            )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/market/research/learning/feedback/{feedback_id}/review")
+def market_research_review_feedback_endpoint(feedback_id: str, req: ReviewFeedbackRequest):
+    try:
+        with data.database() as db:
+            return review_feedback(
+                feedback_id,
+                req.decision,
+                reviewer_role=req.reviewer_role,
+                review_notes=req.review_notes,
+                db=db,
+                root=data.ROOT,
+            )
+    except PermissionError as exc:
+        raise HTTPException(403, str(exc)) from None
+    except KeyError as exc:
+        raise HTTPException(404, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/market/research/learning/export")
+def market_research_export_training_endpoint():
+    with data.database() as db:
+        return export_approved_training_examples(db=db, root=data.ROOT)
+
+
+@router.post("/market/research/learning/eval-baseline")
+def market_research_eval_baseline_endpoint():
+    with data.database() as db:
+        return evaluate_learning_baseline(db=db, root=data.ROOT)
 
 
 @router.get("/market/series-samples")

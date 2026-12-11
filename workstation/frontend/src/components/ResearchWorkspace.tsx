@@ -55,6 +55,24 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
   const [companySubView, setCompanySubView] = useState<"price_history" | "latest_filing" | "search_online">("price_history");
   const [filingLoading, setFilingLoading] = useState(false);
   const [filingResult, setFilingResult] = useState<any>(null);
+  const [historyRequest, setHistoryRequest] = useState("");
+  async function downloadHistory(symbol: string) {
+    const current = askReqSeqRef.current;
+    setHistoryRequest("Submitting…");
+    try {
+      const job = await api("data/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ universe: "CUSTOM", symbols: [symbol], timeframe: "1d" }),
+      });
+      if (current === askReqSeqRef.current) setHistoryRequest(`Job ${job.job_id}: ${job.status}. Track it in F8, then ask again.`);
+    } catch (error) {
+      if (current === askReqSeqRef.current) {
+        setHistoryRequest("");
+        setAskError(String(error));
+      }
+    }
+  }
   const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
 
   const askReqSeqRef = useRef(0);
@@ -140,6 +158,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
         body: JSON.stringify(bodyPayload),
       });
       if (reqId !== askReqSeqRef.current) return;
+      setHistoryRequest("");
       setAskResult(res);
       if (res?.intent === "company_research") {
         setSelectedMatchId(res.selected_instrument?.instrument_id || null);
@@ -210,7 +229,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
         body: JSON.stringify({
           instrument_id: instrumentId,
           query_hint: queryHint || askQuestion || null,
-          use_tavily: true,
+          use_tavily: false,
         }),
       });
       if (reqId !== filingSeqRef.current) return;
@@ -582,6 +601,14 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                       </small>
                     )}
 
+                    {askResult.price_history?.status !== "ok" && askResult.selected_instrument?.segment === "NSE_EQ" && (
+                      <div className="row-gap">
+                        <button disabled={!!historyRequest} onClick={() => downloadHistory(askResult.selected_instrument.symbol)}>
+                          Download daily prices (Upstox)
+                        </button>
+                        <small role="status">{historyRequest}</small>
+                      </div>
+                    )}
                     <details style={{ marginTop: 8 }} data-testid="ask-calculation-details">
                       <summary style={{ cursor: "pointer", fontSize: 11.5, color: "#fbbf24" }}>
                         Calculation details (source, catalog ID &amp; adjustments)
@@ -599,7 +626,8 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                 {/* Latest Filing Sub-view */}
                 {companySubView === "latest_filing" && (
                   <div className="panel-card" style={{ background: "#081018" }} data-testid="company-latest-filing-panel">
-                    {filingLoading && <small className="mono">Retrieving Tavily web leads + official NSE filings &amp; verifying original PDF...</small>}
+                    <a href={`https://www.nseindia.com/companies-listing/corporate-filings-announcements?symbol=${encodeURIComponent(askResult.selected_instrument.symbol)}`} target="_blank" rel="noreferrer">Open NSE announcements ↗</a>
+                    {filingLoading && <small className="mono">Opening the latest NSE disclosure…</small>}
                     {!filingLoading && filingResult && (
                       <div className="stack-xs">
                         <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }}>
@@ -679,7 +707,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                         )}
 
                         {(filingResult.recent_filings || []).length > 0 && (
-                          <details>
+                          <details open={!filingResult.primary_filing}>
                             <summary style={{ cursor: "pointer", fontSize: 11.5, color: "#94a3b8" }}>
                               Recent Exchange Announcements &amp; Annual Reports ({filingResult.recent_filings.length})
                             </summary>

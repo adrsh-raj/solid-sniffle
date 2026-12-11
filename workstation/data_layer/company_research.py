@@ -937,7 +937,7 @@ def fetch_company_latest_filing(
     })
 
     recent_filings: list[dict[str, Any]] = []
-    for a in announcements[:5]:
+    for a in announcements:
         subj, _ = sanitize_untrusted_text(str(a.get("attchmntText") or a.get("desc") or "Corporate Announcement"), max_len=240)
         recent_filings.append({
             "kind": "Corporate Announcement",
@@ -947,7 +947,7 @@ def fetch_company_latest_filing(
             "url": str(a.get("attchmntFile") or "").strip(),
             "publisher": "NSE India Corporate Filings (Official Exchange Archive)",
         })
-    for ar in annual_reports[:3]:
+    for ar in annual_reports:
         from_y = str(ar.get("fromYr") or "")
         to_y = str(ar.get("toYr") or "")
         yr_lbl = f"FY {from_y}-{to_y}" if from_y and to_y else "Annual Report"
@@ -960,24 +960,22 @@ def fetch_company_latest_filing(
             "publisher": "NSE India Annual Reports (Official Exchange Archive)",
         })
 
-    # Choose official primary document URL to open and verify
-    chosen_official: dict[str, Any] | None = None
-    with_url_ann = [f for f in recent_filings if f["kind"] == "Corporate Announcement" and f["url"]]
-    with_url_ar = [f for f in recent_filings if f["kind"] == "Annual Report" and f["url"]]
-    # When announcement PDF exists and user did not specifically insist on annual report, prefer latest substantive announcement PDF (clean 100KB-1MB signed disclosure); keep AR in list
-    if prefer_annual_report and with_url_ar:
-        chosen_official = with_url_ar[0]
-    elif with_url_ann:
-        # Prioritize Financial Results / Outcome / Investor / Intimation PDFs if present in recent 5
-        chosen_official = max(
-            with_url_ann,
-            key=lambda x: (
-                2 if re.search(r"financial results|board meeting|investor|outcome|credit|press release", f"{x['category']} {x['subject']}", re.I) else 1,
-                1 if x["url"].lower().endswith(".pdf") else 0,
-            ),
-        )
-    elif with_url_ar:
-        chosen_official = with_url_ar[0]
+    def filing_time(filing: dict[str, Any]) -> datetime:
+        value = filing["filing_date"]
+        for pattern in ("%d-%b-%Y %H:%M:%S", "%d-%m-%Y %H:%M:%S", "%Y-%m-%d %H:%M:%S"):
+            try:
+                return datetime.strptime(value, pattern)
+            except ValueError:
+                continue
+        return datetime.min
+
+    recent_filings.sort(key=filing_time, reverse=True)
+    documents = [filing for filing in recent_filings if filing["url"]]
+    if prefer_annual_report:
+        annual = [filing for filing in documents if filing["kind"] == "Annual Report"]
+        documents = annual or documents
+    chosen_official = next(iter(documents), None)
+    recent_filings = recent_filings[:8]
 
     verified_official: dict[str, Any] | None = None
     if chosen_official and chosen_official.get("url"):

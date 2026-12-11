@@ -8,6 +8,8 @@ export type Dataset = {
   synthetic: boolean;
   rows: number;
   adjustment: string;
+  last?: string;
+  frequency?: string;
   has_actions?: boolean;
   quality: Record<string, any>;
 };

@@ -1073,10 +1073,13 @@ def ask_quantdesk(
     """Route read-only user question to Tool A, Tool B, Research Explorer, or Company Lookup, bind evidence ID, and cache snapshot."""
     from .company_research import build_company_ask_response, get_supported_research_capabilities
 
+    from .equity_pair import compare_equities, pair_names
+
     route = classify_ask_question(question, root=root)
     intent = route["intent"]
     now_ist = datetime.now(IST).isoformat(timespec="seconds")
 
+    names = pair_names(question) if intent == "unsupported" and not route.get("explicit_block") else None
     if instrument_id:
         cmp_payload = build_company_ask_response(
             route["normalized_question"],
@@ -1091,7 +1094,9 @@ def ask_quantdesk(
             intent = "unsupported"
 
     if not instrument_id or "payload" not in locals():
-        if intent == "daily_fii_coverage":
+        if names and not instrument_id:
+            payload = compare_equities(question, names, db=db, root=root)
+        elif intent == "daily_fii_coverage":
             payload = run_daily_fii_coverage_tool(route["normalized_question"], db=db, root=root)
         elif intent == "nifty_decline_after_fii_selling":
             payload = run_fii_selling_nifty_decline_tool(route["normalized_question"], db=db, root=root)

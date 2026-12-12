@@ -655,6 +655,25 @@ class ResearchExplorerTests(unittest.TestCase):
         df = pd.DataFrame(rows, columns=["instrument_id", "symbol", "timestamp", "open", "high", "low", "close", "volume", "oi", "available_at"])
         market_store.quarantine_and_save_market_bars(df, exchange="NSE", segment="NSE_EQ", timeframe="1d", adjustment="raw", source="upstox_test_fixture", root=self.root)
 
+    def test_equity_pair_from_natural_language(self):
+        self._seed_two_companies_catalog_and_bars()
+        with connect(self.root) as db:
+            db.execute("UPDATE instrument_master SET symbol='ICICIBANK', company_name='ICICI Bank Limited' WHERE symbol='MOTILALOFS'")
+            db.execute("UPDATE instrument_master SET symbol='HDFCBANK', company_name='HDFC Bank Limited' WHERE symbol='RELIANCE'")
+        for question in ("Icici bank vs hdfc bank compare it statically", "ICICI vs HDFCBANK",
+                         "relation between icici bank and hdfc"):
+            result = ask_mod.ask_quantdesk(question, root=self.root)
+            self.assertEqual(result["intent"], "equity_pair")
+            self.assertIn("2 shared return observations", result["answer"])
+        def history(iid, **kwargs):
+            prices = [100, 110, 99, 105, 100] if "338I" in iid else [200, 220, 198, 210, 200]
+            return {"sources": ["fixture"], "adjustment": "raw", "chart_series": [
+                {"date": f"2026-12-{i + 1:02}", "close": price} for i, price in enumerate(prices)]}
+        with mock.patch("workstation.data_layer.equity_pair.get_company_price_history", side_effect=history):
+            result = ask_mod.ask_quantdesk("ICICI vs HDFCBANK", root=self.root)
+        self.assertAlmostEqual(result["result"]["pearson_r"], 1)
+        self.assertEqual(len(result["charts"]["scatter_by_target"]["HDFCBANK"]["points"]), 4)
+
     def test_company_workspace_browser(self) -> None:
         from playwright.sync_api import expect
 

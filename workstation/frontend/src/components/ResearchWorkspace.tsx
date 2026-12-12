@@ -1,4 +1,4 @@
-import { FilingFeed } from "./ResearchActions";
+import { FilingFeed, PlotExplanation } from "./ResearchActions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtNum } from "../api";
 import { EChartBox } from "./EChartBox";
@@ -454,6 +454,20 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
               </span>
             </div>
 
+            {askResult.intent === "equity_pair" && askResult.status === "ok" && (() => {
+              const target = askResult.target;
+              const plot = askResult.charts.scatter_by_target[target];
+              return <section className="panel-card">
+                <EChartBox height={300} title="Matched daily returns" option={{
+                  xAxis: { type: "value", name: plot.x_label, nameLocation: "middle", nameGap: 25 },
+                  yAxis: { type: "value", name: plot.y_label },
+                  tooltip: { trigger: "item" },
+                  series: [{ type: "scatter", symbolSize: 5, data: plot.points.map((p: any) => ({name:p.date,value:[p.x,p.y]})) }]
+                }}/>
+                <p>{askResult.result.sources.join(" · ")} · Each point represents one matched return interval.</p>
+                <PlotExplanation key={askResult.result_id} id={askResult.result_id} target={target}/>
+              </section>;
+            })()}
             {/* 1. Multi-Series Research Explorer */}
             {askResult.intent === "research_explorer" && (
               <ResearchExplorerView

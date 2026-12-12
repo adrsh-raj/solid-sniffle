@@ -87,7 +87,7 @@ def is_research_explorer_question(question: str) -> bool:
     has_missing = any(pat.search(q) for _, pat, _ in _MISSING_CONCEPT_HINTS)
     relation_cues = bool(
         re.search(
-            r"\b(relation|relationship|correlat|compare|versus|vs|between|beech|commodit|role|impact|affect|driver|link|hypothes|effect|hedge)\b",
+            r"\b(relation|relationships?|correlat(?:e|ed|ion|ions)?|plot|chart|graph|compare|versus|vs|between|beech|commodit|role|impact|affect|driver|link|hypothes|effect|hedge)\b",
             q,
             re.I,
         )
@@ -811,7 +811,6 @@ def explore_research_question(
                 "total_points_count": pair_results[tid]["matched_count"],
             }
             for tid in targets
-            if tid == chart_target or pair_results[tid]["matched_count"] <= 300
         }
 
         hyps = _build_competing_hypotheses(plan, pair_results, event_results, gold_sensitivity, bool(plan["missing_concepts"]))

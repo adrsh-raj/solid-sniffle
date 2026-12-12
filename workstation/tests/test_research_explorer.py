@@ -662,6 +662,11 @@ class ResearchExplorerTests(unittest.TestCase):
         filing_url = "https://nsearchives.nseindia.in/corporate/MOTILALOFS_TEST.pdf"
         with self._browser_page() as (page, port):
             page.route("**/api/market/research/company-filing", lambda route: route.fulfill(json={
+                "recent_filings": [
+                    {"url": filing_url.replace("TEST", str(i)), "subject": f"Disclosure {i}",
+                     "category": "Announcement", "filing_date": "10-Dec-2026"}
+                    for i in range(14)
+                ],
                 "primary_filing": {"title": "Fixture announcement", "original_document_url": filing_url,
                                    "section_or_subject": "Page 2", "passage_excerpt": "Fixture disclosure"},
                 "tavily_outcome": {"outcome": "missing_key"},
@@ -680,6 +685,24 @@ class ResearchExplorerTests(unittest.TestCase):
             page.get_by_test_id("company-btn-latest-filing").click()
             expect(page.get_by_test_id("filing-original-url")).to_have_attribute("href", filing_url)
             expect(page.get_by_test_id("filing-page-section")).to_have_text("Page 2")
+            feed = page.get_by_role("region", name="Exchange filings")
+            expect(feed.locator("article")).to_have_count(6)
+            feed.evaluate("element => element.scrollTop = element.scrollHeight")
+            expect(feed.locator("article")).to_have_count(12)
+            selected = feed.locator("article").nth(7)
+            actions = []
+            def filing_action(route):
+                body = route.request.post_data_json
+                actions.append(body)
+                route.fulfill(json={"summary": "Selected filing summary"} if body["action"] == "summary"
+                              else {"message": "No matching leads", "leads": []})
+            page.route("**/api/market/research/filing-action", filing_action)
+            selected.get_by_role("button", name="Summarize filing with Qwen").click()
+            expect(selected).to_contain_text("Selected filing summary")
+            selected.get_by_role("button", name="Search with Tavily").click()
+            expect(selected).to_contain_text("No matching leads")
+            self.assertEqual(actions[0]["url"], filing_url.replace("TEST", "7"))
+            self.assertIn("Disclosure 7", actions[1]["query"])
             _capture_review(page, "company-filing")
             page.get_by_test_id("company-btn-search-online").click()
             expect(page.get_by_test_id("tavily-outcome-badge")).to_contain_text("Missing API key")

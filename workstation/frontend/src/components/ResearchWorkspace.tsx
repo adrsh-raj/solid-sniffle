@@ -1,3 +1,4 @@
+import { FilingFeed } from "./ResearchActions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtNum } from "../api";
 import { EChartBox } from "./EChartBox";
@@ -368,14 +369,14 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
           <button
             type="submit"
             className="btn-primary"
-            data-testid="ask-quantdesk-submit"
+            aria-busy={askLoading} data-testid="ask-quantdesk-submit"
             style={{ padding: "7px 14px" }}
           >
             {askLoading ? "Ask (Updating...)" : "Ask"}
           </button>
           <button
             type="button"
-            data-testid="search-online-btn"
+            aria-busy={standaloneWebLoading} data-testid="search-online-btn"
             disabled={standaloneWebLoading}
             onClick={() => runStandaloneOnlineSearch()}
             style={{ padding: "7px 12px" }}
@@ -507,7 +508,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                     <button
                       type="button"
                       className={companySubView === "latest_filing" ? "btn-primary" : ""}
-                      data-testid="company-btn-latest-filing"
+                      aria-busy={filingLoading} data-testid="company-btn-latest-filing"
                       disabled={filingLoading}
                       onClick={() =>
                         loadCompanyLatestFiling(
@@ -521,7 +522,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                     <button
                       type="button"
                       className={companySubView === "search_online" ? "btn-primary" : ""}
-                      data-testid="company-btn-search-online"
+                      aria-busy={standaloneWebLoading} data-testid="company-btn-search-online"
                       disabled={standaloneWebLoading}
                       onClick={() => {
                         const sel = askResult.selected_instrument;
@@ -536,7 +537,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                   <button
                     type="button"
                     className="btn-xs"
-                    data-testid="ask-qwen-explain-btn"
+                    hidden={companySubView === "latest_filing"} data-testid="ask-qwen-explain-btn"
                     disabled={askExplainLoading}
                     onClick={explainAskResultWithQwen}
                   >
@@ -707,39 +708,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                         )}
 
                         {(filingResult.recent_filings || []).length > 0 && (
-                          <details open={!filingResult.primary_filing}>
-                            <summary style={{ cursor: "pointer", fontSize: 11.5, color: "#94a3b8" }}>
-                              Recent Exchange Announcements &amp; Annual Reports ({filingResult.recent_filings.length})
-                            </summary>
-                            <table className="data-table" style={{ marginTop: 4 }}>
-                              <thead>
-                                <tr>
-                                  <th>Date</th>
-                                  <th>Kind</th>
-                                  <th>Category</th>
-                                  <th>Subject</th>
-                                  <th>Document</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {(filingResult.recent_filings || []).map((rf: any, idx: number) => (
-                                  <tr key={idx}>
-                                    <td>{rf.filing_date}</td>
-                                    <td>{rf.kind}</td>
-                                    <td>{rf.category}</td>
-                                    <td>{rf.subject}</td>
-                                    <td>
-                                      {rf.url ? (
-                                        <a href={rf.url} target="_blank" rel="noreferrer" style={{ color: "#38bdf8" }}>
-                                          PDF ↗
-                                        </a>
-                                      ) : "—"}
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </details>
+                          <FilingFeed key={askResult.selected_instrument?.instrument_id} symbol={askResult.selected_instrument?.symbol} rows={filingResult.recent_filings} />
                         )}
 
                         {Array.isArray(filingResult.request_trace) && (

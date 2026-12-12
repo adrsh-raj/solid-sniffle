@@ -6,6 +6,9 @@ import threading
 from pathlib import Path
 from typing import Any, Literal
 
+import subprocess
+
+import httpx
 import pandas as pd
 from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
@@ -43,6 +46,8 @@ from .downloader import (
     list_download_jobs,
     start_bulk_download_job,
 )
+from .filing_reader import explain_evidence, filing_summary
+from .web_evidence import search_tavily_with_diagnostics
 from .flows import (
     explain_fii_cash_coverage_with_qwen,
     get_fii_cash_coverage,
@@ -993,3 +998,48 @@ def refresh_market_source_endpoint(source_key: str):
         "error": primary.get("error"),
         "result": res,
     }
+
+class FilingActionRequest(BaseModel):
+    action: Literal["summary", "search"]
+    url: str = Field(max_length=2048)
+    query: str = Field(default="", max_length=400)
+
+
+@router.post("/market/research/filing-action")
+def market_filing_action(req: FilingActionRequest):
+    if req.action == "search":
+        return search_tavily_with_diagnostics(req.query, max_results=4)
+    try:
+        return filing_summary(req.url)
+    except (httpx.HTTPError, ValueError, subprocess.TimeoutExpired) as exc:
+        raise HTTPException(status_code=502, detail=str(exc) or type(exc).__name__) from exc
+
+class PlotExplanationRequest(BaseModel):
+    result_id: str
+    target: str
+
+
+@router.post("/market/research/explain-plot")
+def explain_selected_plot(req: PlotExplanationRequest):
+    result = resolve_cached_ask_result(req.result_id)
+    if not result:
+        raise HTTPException(404, "Research result expired. Run the question again.")
+    plot = result.get("charts", {}).get("scatter_by_target", {}).get(req.target)
+    if not plot or not plot.get("points"):
+        raise HTTPException(422, "No matched plot observations for this pair.")
+    dates = sorted(str(p["date"]) for p in plot["points"])
+    evidence = {
+        "axes": [plot["x_label"], plot["y_label"]],
+        "date_range": [dates[0], dates[-1]], "matched": len(dates),
+        "lag": result.get("lag_days"), "alignment": result.get("alignment"),
+        "analysis": result["target_analyses"][req.target],
+    }
+    try:
+        summary = explain_evidence(
+            "In simple Hinglish explain what one scatter dot represents, both axes and the observed association, "
+            "using only the supplied statistics. Mention sample size and avoid causal or predictive claims.",
+            json.dumps(evidence, default=str)[:9000],
+        )
+    except (httpx.HTTPError, ValueError) as exc:
+        raise HTTPException(502, str(exc) or type(exc).__name__) from exc
+    return {"summary": summary}

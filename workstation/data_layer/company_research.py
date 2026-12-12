@@ -975,7 +975,11 @@ def fetch_company_latest_filing(
         annual = [filing for filing in documents if filing["kind"] == "Annual Report"]
         documents = annual or documents
     chosen_official = next(iter(documents), None)
-    recent_filings = recent_filings[:8]
+    unique_filings = {}
+    for filing in recent_filings:
+        key = filing["url"] or (filing["filing_date"], filing["subject"])
+        unique_filings.setdefault(key, filing)
+    recent_filings = list(unique_filings.values())
 
     verified_official: dict[str, Any] | None = None
     if chosen_official and chosen_official.get("url"):

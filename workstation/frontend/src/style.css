@@ -543,3 +543,14 @@ th {
     grid-template-columns: 1fr;
   }
 }
+
+button[aria-busy="true"]::before {
+  content: ""; display: inline-block; width: .8em; height: .8em;
+  border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: 50%; margin-right: .5em; animation: research-spin .8s linear infinite;
+}
+@keyframes research-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { button[aria-busy="true"]::before { animation: none; } }
+.filing-feed { max-height: 28rem; overflow: auto; overscroll-behavior: contain; }
+.filing-feed article { border-top: 1px solid #354352; padding: .65rem .4rem; }
+.filing-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .5rem; margin-top: .5rem; }

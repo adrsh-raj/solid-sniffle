@@ -1,3 +1,4 @@
+import { PlotExplanation } from "./ResearchActions";
 import React, { useEffect, useMemo, useState } from "react";
 import { api, downloadText, exportRowsCsv, fmtNum } from "../api";
 import { EChartBox } from "./EChartBox";
@@ -525,6 +526,7 @@ export function ResearchExplorerView({
                 )}
               </div>
 
+              {scatterData?.points?.length > 0 && <PlotExplanation key={result.result_id + scatterData.y_series_id} id={result.result_id} target={scatterData.y_series_id}/>}
               <div className="row-gap" style={{ alignItems: "stretch" }}>
                 <div className="panel-card" style={{ flex: 1, minWidth: 320, marginBottom: 0, background: "#081018" }} data-testid="research-plan-panel">
                   <h3>Research Plan &amp; Execution Status</h3>

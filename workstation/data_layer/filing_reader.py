@@ -46,17 +46,33 @@ def filing_summary(url: str) -> dict:
 
 def explain_evidence(instruction: str, evidence: str) -> str:
     base = os.environ.get("QUANTDESK_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
-    reply = httpx.post(base + "/api/chat", timeout=90, json={
+    request = {
         "model": "qwen3:4b", "stream": False, "think": False,
         "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 320},
         "messages": [
             {"role": "system", "content": instruction},
             {"role": "user", "content": evidence},
         ],
-    })
+    }
+    reply = httpx.post(base + "/api/chat", timeout=90, json=request)
     reply.raise_for_status()
     payload = reply.json()
-    summary = str((payload.get("message") or {}).get("content") or "").strip()
-    if not summary or "<think>" in summary or payload.get("done_reason") == "length":
-        raise ValueError("Qwen did not return a complete summary. Retry or read the original.")
+    def final_text(response):
+        content = str((response.get("message") or {}).get("content") or "")
+        if "</think>" in content:
+            content = content.rsplit("</think>", 1)[1]
+        if "<think>" in content or response.get("done_reason") == "length":
+            return ""
+        return content.strip()
+
+    summary = final_text(payload)
+    if summary:
+        return summary
+    request["options"]["num_predict"] = 512
+    request["messages"].append({"role": "assistant", "content": "<think>\n\n</think>\n\n"})
+    retry = httpx.post(base + "/api/chat", timeout=90, json=request)
+    retry.raise_for_status()
+    summary = final_text(retry.json())
+    if not summary:
+        raise ValueError("Ollama returned no complete final answer after retry.")
     return summary

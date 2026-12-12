@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from .equity_brief import financial_evidence, price_evidence
 from .company_research import get_company_price_history, resolve_company_query
 
 
@@ -28,6 +29,7 @@ def compare_equities(question, names, *, db, root):
               "queried_at_ist": datetime.now(ZoneInfo("Asia/Kolkata")).isoformat(timespec="seconds")}
     series = []
     metadata = []
+    isins = {}
     for name in names:
         lookup = {"icici": "ICICIBANK", "icici bank": "ICICIBANK", "hdfc": "HDFCBANK", "hdfc bank": "HDFCBANK"}.get(name, name)
         matches = resolve_company_query(lookup, db=db, root=root)["matches"]
@@ -40,6 +42,7 @@ def compare_equities(question, names, *, db, root):
             return {**result, "answer": f"Multiple equities match '{name}': {choices}. Enter the exact NSE symbols."}
         bars = get_company_price_history(selected["instrument_id"], max_points=10**7, db=db, root=root)
         symbol = selected["symbol"]
+        isins[symbol] = selected["isin"]
         if not bars.get("chart_series"):
             return {**result, "answer": f"No local daily prices for {symbol}. Download its daily history in F8."}
         frame = pd.DataFrame(bars["chart_series"]).set_index("date")
@@ -58,6 +61,32 @@ def compare_equities(question, names, *, db, root):
     points = [{"date": d, "x": a, "y": b} for d, a, b in returns.itertuples()]
     plot = {"x_label": f"{x} return (%)", "y_label": f"{y} return (%)", "points": points}
     stats = {"pearson_r": r, "matched_count": len(points), "sources": metadata}
-    return {**result, "status": "ok", "answer": f"{x} vs {y}: daily return correlation {r:+.3f} across {len(points):,} matched observations ({points[0]['date']} to {points[-1]['date']}).",
+    common = closes.where(closes > 0).dropna()
+    metrics = price_evidence(common, returns)
+    financials = {symbol: financial_evidence(db, root, isin) for symbol, isin in isins.items()}
+    same_direction = float(((returns[x] * returns[y]) > 0).mean() * 100)
+    stats.update({"market_metrics": metrics, "financials": financials, "same_direction_pct": round(same_direction, 2),
+                  "price_period": [str(common.index[0]), str(common.index[-1])]})
+    headline = (f"{x} price change {metrics[x]['Price change (%)']:+.2f}% and {y} "
+                f"{metrics[y]['Price change (%)']:+.2f}% from {common.index[0]} to {common.index[-1]}. "
+                f"Both rose together or fell together on {same_direction:.1f}% of {len(points):,} matched intervals "
+                f"(daily return correlation {r:+.3f}).")
+    x_results = financials[x]["quarterly_inr_crore"]
+    y_results = financials[y]["quarterly_inr_crore"]
+    common_profits = {}
+    for period in x_results.keys() & y_results.keys():
+        if "net_profit" in x_results[period] and "net_profit" in y_results[period]:
+            try:
+                common_profits[datetime.strptime(period, "%b %Y")] = period
+            except ValueError:
+                continue
+    if common_profits:
+        period = common_profits[max(common_profits)]
+        headline += (f" In the latest shared reporting quarter ({period}), consolidated net profit was "
+                     f"₹{x_results[period]['net_profit']:,.2f} crore for {x} and "
+                     f"₹{y_results[period]['net_profit']:,.2f} crore for {y}.")
+    else:
+        headline += " A same-quarter net profit comparison needs results for both issuers."
+    return {**result, "status": "ok", "answer": headline,
             "result": stats, "charts": {"scatter_by_target": {y: plot}}, "target_analyses": {y: stats},
             "target": y, "lag_days": 0, "alignment": "same session, matching return intervals; no forward-fill"}

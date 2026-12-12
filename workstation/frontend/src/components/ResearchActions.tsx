@@ -43,8 +43,8 @@ function Action({ label, pending, route, body }: {
   </div>;
 }
 
-export function PlotExplanation({id, target}: {id:string; target:string}) {
-  return <Action label="Explain this plot with Qwen" pending="Reading plotted evidence…" route="market/research/explain-plot" body={{result_id:id, target}}/>;
+export function PlotExplanation({id, target, brief = false}: {id:string; target:string; brief?:boolean}) {
+  return <Action label={brief ? "Explain comparison with Qwen" : "Explain this plot with Qwen"} pending="Reading plotted evidence…" route="market/research/explain-plot" body={{result_id:id, target}}/>;
 }
 
 export function FilingFeed({rows, symbol}: {rows:Filing[]; symbol:string}) {

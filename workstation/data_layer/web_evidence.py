@@ -535,9 +535,19 @@ def inspect_and_cache_web_source(
     )
 
 
+def _tavily_key() -> str:
+    override = os.environ.get("TAVILY_API_KEY", "").strip()
+    if override:
+        return override
+    try:
+        return (Path.home() / ".config/quantdesk/tavily.key").read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
 def get_tavily_status() -> dict[str, Any]:
-    """Inspect backend environment for TAVILY_API_KEY presence without logging or returning key characters."""
-    configured = bool((os.environ.get("TAVILY_API_KEY") or "").strip())
+    """Report credential availability without exposing its value."""
+    configured = bool(_tavily_key())
     return {
         "provider": "tavily",
         "env_var": "TAVILY_API_KEY",
@@ -545,9 +555,9 @@ def get_tavily_status() -> dict[str, Any]:
         "status": "ready" if configured else "missing_key",
         "endpoint": "https://api.tavily.com/search",
         "message": (
-            "Tavily web discovery key is configured in the running backend environment."
+            "Tavily web discovery key is configured."
             if configured
-            else "TAVILY_API_KEY is not set in the running backend environment. Official archives and direct exchange filings still run."
+            else "Set TAVILY_API_KEY or save the key in ~/.config/quantdesk/tavily.key."
         ),
     }
 
@@ -563,14 +573,14 @@ def search_tavily_with_diagnostics(
     if not clean_q:
         return {
             "outcome": "zero_results",
-            "configured": bool((os.environ.get("TAVILY_API_KEY") or "").strip()),
+            "configured": bool(_tavily_key()),
             "http_status": None,
             "lead_count": 0,
             "leads": [],
             "message": "Search query was empty after scrubbing private/secret tokens.",
             "latency_ms": 0.0,
         }
-    api_key = (os.environ.get("TAVILY_API_KEY") or "").strip()
+    api_key = _tavily_key()
     if not api_key:
         return {
             "outcome": "missing_key",
@@ -578,7 +588,7 @@ def search_tavily_with_diagnostics(
             "http_status": None,
             "lead_count": 0,
             "leads": [],
-            "message": "TAVILY_API_KEY is missing in running backend environment.",
+            "message": "Set TAVILY_API_KEY or save the key in ~/.config/quantdesk/tavily.key.",
             "latency_ms": 0.0,
         }
 
@@ -767,7 +777,7 @@ def find_online_evidence(
             "status": "error",
             "query": "",
             "path_used": "none",
-            "tavily_configured": bool((os.environ.get("TAVILY_API_KEY") or "").strip()),
+            "tavily_configured": bool(_tavily_key()),
             "tavily_outcome": get_tavily_status(),
             "web_leads": [],
             "items": [],

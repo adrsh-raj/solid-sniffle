@@ -21,6 +21,7 @@ import httpx
 from fastapi import APIRouter, HTTPException
 
 from .. import data
+from .focus_extra import EXTRAS, download, drift, supplement
 
 router = APIRouter(prefix="/api/focus")
 START = "1996-04-22"
@@ -370,6 +371,7 @@ def build(root, folder, eod=None):
                 db.executemany("insert into eod values (?,?,?,?,?,?)", weights(eod))
             load_sources(db, folder)
             catalog(db, root)
+            supplement(db, folder)
             for f in sorted(folder.glob("index-????.csv")):
                 db.execute(
                     "insert into sources values (?,?,?)",
@@ -400,7 +402,7 @@ def build(root, folder, eod=None):
     with base as (select series,day,val,unit,origin,
     lag(val) over(partition by series,origin order by day) prior_val,
     avg(val) over hist as baseline,stddev_samp(val) over hist as spread,count(*) over hist as samples
-    from observations where series like 'RAIN/%' or series like 'CROP/%' or series in ('SUNSPOTS','TEMP_ANOMALY','CO2_MAUNA_LOA','VIX','BRENT_SPOT')
+    from observations where series like 'RAIN/%' or series like 'CROP/%' or series in ('SUNSPOTS','TEMP_ANOMALY','CO2_MAUNA_LOA','VIX','BRENT_SPOT','ONI','IOD_DMI')
     window hist as (partition by series,origin,month(day) order by day rows between 10 preceding and 1 preceding))
     select series,origin,day,case when samples>=5 and spread>0 then (val-baseline)/spread end as trailing_z,
     case when series like 'CROP/%' and prior_val>0 then 100*(val/prior_val-1) end as crop_change_pct from base;
@@ -458,6 +460,19 @@ def snapshot(db, day, asset):
             [day],
         )
         return result
+    if db.execute(
+        "select count(*) from information_schema.tables where table_name='anchor_members'"
+    ).fetchone()[0]:
+        result["anchors"] = rows(
+            db,
+            """select * from anchor_members where anchor_day=(select max(anchor_day) from anchor_members where anchor_day between ?::date-40 and ?) order by anchor_pct desc,symbol""",
+            [day, day],
+        )
+        drift(db, result["anchors"], day, extra_lines)
+        result["anchor_history"] = rows(
+            db,
+            "select min(anchor_day) first_day,max(anchor_day) last_day,count(distinct anchor_day) snapshots,count(distinct anchor_day) filter(where anchor_pct is not null) weighted from anchor_members",
+        )[0]
     result["special_lines"] = extra_lines(day)
     result["financials"] = rows(
         db,
@@ -538,15 +553,39 @@ def main():
     parser.add_argument(
         "--export", type=Path, help="Output full research snapshot JSON"
     )
+    parser.add_argument(
+        "--supplement",
+        action="store_true",
+        help="Refresh optional reference archives, including AMP4010",
+    )
+    parser.add_argument("--anchor-file", type=Path, help="Local AMP4010 weights.csv")
     args = parser.parse_args()
     root = Path(data.ROOT)
     folder = root / "focus_sources"
-    if args.sync or args.index_archive or args.build or args.eod or args.older_prices:
+    if (
+        args.sync
+        or args.supplement
+        or args.anchor_file
+        or args.index_archive
+        or args.build
+        or args.eod
+        or args.older_prices
+    ):
         root.mkdir(exist_ok=True, parents=True)
-        if args.sync:
+        if args.sync or args.supplement or args.anchor_file:
             with tempfile.TemporaryDirectory(dir=root) as temp:
                 stage = Path(temp)
-                refresh(stage)
+                if args.sync:
+                    refresh(stage)
+                else:
+                    shutil.copytree(folder, stage, dirs_exist_ok=True)
+                for name in EXTRAS:
+                    if (folder / name).exists():
+                        shutil.copy(folder / name, stage)
+                if args.supplement:
+                    download(stage)
+                if args.anchor_file:
+                    shutil.copy(args.anchor_file, stage / "weights.csv")
                 for f in folder.glob("index-????.csv"):
                     shutil.copy(f, stage)
                 for f in folder.glob("eq_*.parquet"):
@@ -579,7 +618,8 @@ def main():
             report = {
                 k: v
                 for k, v in report.items()
-                if k in ("history", "date", "mode", "coverage", "built")
+                if k
+                in ("anchor_history", "history", "date", "mode", "coverage", "built")
             }
         print(json.dumps(report, default=str, indent=2, allow_nan=False))
 

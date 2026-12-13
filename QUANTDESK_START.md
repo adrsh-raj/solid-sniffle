@@ -191,3 +191,18 @@ bash start-quantdesk.sh focus --index-archive
 - In focus.duckdb join panel and idx by day. Stock prices use symbol matches for reconstructed lists and require matching ISIN on imported days. Check origin and instrument changes. Vendor adjustments differ across files. Missing closes remain null. Stock counts alone cannot certify identity or survivorship. delivery_available and event records must be checked separately before predictive use.
 - session_factors is an exploratory as-of view by observation day. received_factors filters that view to documented receipts by 16:00 IST and can omit late updates. Neither is a certified vintage database. A series with no trustworthy timestamp remains reference only. Check age_days, especially across the rainfall archive gap. Crop production sums nonmissing records by crop year and unit. June 30 is a period label, never a release timestamp. The crop change is relative to the previous observation. Trailing z uses 5 to 10 earlier observations in the same calendar month. Climate and solar series are hypotheses only.
 - The active private database and downloaded data are outside Git. On a separate machine the original local catalog and snapshots are prerequisites. Verify data source permissions before redistribution.
+
+### Optional research archives in Discovery → Nifty 50 & Gold
+
+```bash
+bash start-quantdesk.sh focus --supplement
+bash start-quantdesk.sh focus --day 2008-01-31 --export jan08.json
+# If the AMP4010 download times out, import its original wide DATE CSV locally
+bash start-quantdesk.sh focus --anchor-file ~/Downloads/weights.csv
+```
+
+Use --sync --supplement together on first setup with a populated market catalog. --build reads cached files offline. A failed fetch retains the existing file where available. Check anchor_history.weighted and the source hashes after refresh. The hashes identify cached inputs, including normalized NOAA and FRED extracts.
+
+Historical snapshots show the most recent archive observation within 40 calendar days. The vishalvx CSV has binary membership flags. AMP4010 sectors are static and its summary checks first/last dates and counts. The archives may share sources. Reconstructed observations and percentage files have no verified release time. Price drift requires an actual percentage anchor, both dates in the index calendar, the same 50 symbols, stable instrument IDs and price sources, all closes and no recorded ex-events or special lines across the window. It assumes unchanged shares and float. It cannot detect unrecorded events. Never use these estimates as official EOD weights.
+
+Search linked observations for ONI (dated at the end of its three-month window), IOD_DMI, US10Y_REAL, RATIO_GOLD_BRENT (same-day futures/spot), RAIN or CROP/ICRISAT. The district_crops table retains district-year measures. State rice and wheat sums cover reporting districts only. December dates mark year buckets, not release dates. GOLD_HISTORICAL_ANNUAL collapses repeated early prices. All supplements are reference only and excluded from received_factors.

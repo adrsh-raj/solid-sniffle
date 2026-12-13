@@ -86,3 +86,47 @@ class FocusTests(unittest.TestCase):
         self.assertEqual(focus.extra_lines(date(2023, 9, 7)), [])
         self.assertEqual(focus.extra_lines(date(2026, 2, 23))[0]["entity"], "KWIL")
         self.assertEqual(focus.extra_lines(date(2026, 2, 24)), [])
+
+    def test_anchor_binary_and_percent_are_distinct(self):
+        from workstation.data_layer.focus_extra import anchors
+
+        directory = self.file.parent
+        header = "DATE," + ",".join(f"S{i}" for i in range(50)) + "\n2020-01-31,"
+        binary = header + ",".join(["1"] * 50)
+        (directory / "binary.csv").write_text(binary)
+        self.assertTrue(anchors(directory).anchor_pct.isna().all())
+        weights = directory / "weights.csv"
+        weights.write_text(binary)
+        with self.assertRaises(ValueError):
+            anchors(directory)
+        weights.write_text(header + ",".join(["2"] * 50))
+        self.assertEqual(anchors(directory).anchor_pct.sum(), 100)
+        weights.write_text(weights.read_text().replace("S2,", "ALT,"))
+        with self.assertRaises(ValueError):
+            anchors(directory)
+
+    def test_centered_oni_uses_last_month(self):
+        from workstation.data_layer.focus_extra import climate
+
+        path = self.file.parent / "oni.txt"
+        path.write_text(" 1950 2026\n2023 " + "-99.9 " * 11 + "-0.75\n-99.90\n")
+        self.assertEqual(
+            list(climate(path)),
+            [("ONI", date(2024, 1, 31), -0.75, "C", "oni.txt", None)],
+        )
+
+    def test_drift_uses_all_fifty_and_blocks_events(self):
+        from workstation.data_layer.focus_extra import drift
+
+        with duckdb.connect() as db:
+            db.execute("""create table idx as select date '2020-02-03'+i::int as day from range(3) t(i);
+            create table panel as select day,i::varchar symbol,if(i=1 and day='2020-02-05',2,1) closing,i::varchar iid,'vendor' origin,0 ex_events from idx cross join range(50) t(i)""")
+            rows = [
+                {"anchor_day": date(2020, 2, 3), "symbol": str(i), "anchor_pct": 2}
+                for i in range(50)
+            ]
+            drift(db, rows, date(2020, 2, 5), focus.extra_lines)
+            self.assertAlmostEqual(sum(r.pop("estimated_pct") for r in rows), 100)
+            db.execute("update panel set ex_events=1 where day='2020-02-04'")
+            drift(db, rows, date(2020, 2, 5), focus.extra_lines)
+            self.assertNotIn("estimated_pct", rows[0])

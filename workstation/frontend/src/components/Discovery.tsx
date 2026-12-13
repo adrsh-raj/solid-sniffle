@@ -51,6 +51,11 @@ function Focus({active}:{active:boolean}){
         <h3>Latest reconstructed change by selected date</h3>
         <Grid rows={r.changes} columns={["effective_day","action","symbol","evidence"]}/>
         <details><summary>All recorded replacements through this date</summary><Grid rows={r.change_log} columns={["effective_day","action","symbol","evidence"]}/></details>
+        {!!r.anchor_history?.snapshots&&<details open={!r.members.length}>
+          <summary>Historical snapshots · {r.anchor_history.first_day} to {r.anchor_history.last_day} · {r.anchor_history.snapshots} rosters · {r.anchor_history.weighted} with percentages</summary>
+          <p>Community archive · static sectors · some periods reconstructed. Anchor percentages apply to the snapshot date. Estimated percentages use price changes through {r.date} assuming constant shares and float. Blank weights are unknown.</p>
+          {r.anchors.length?<Grid rows={r.anchors} columns={["anchor_day","symbol","sector","anchor_pct","estimated_pct"]}/>:<p>No snapshot within 40 days before or on this date.</p>}
+        </details>}
         <details><summary>Monthly fund proxy · separate from daily index weights</summary>
           <p>Normalised holdings for reference. Assumed release dates are unverified.</p>
           <Grid rows={r.monthly_proxy} columns={["as_of_date","company_name","isin","industry","proxy_pct","assumed_release"]}/>
@@ -59,7 +64,7 @@ function Focus({active}:{active:boolean}){
       </>}
       <h3>Linked observations</h3>
       <p>Latest observation on or before this date. Check age and receipt time. Trailing z compares with up to 10 prior readings in the same calendar month, minimum 5. Reference rows may include later revisions and cannot be used as historical trading inputs.</p>
-      <label>Find series <input placeholder="Rain, crop, Brent, VIX, sunspots…" value={q} onChange={e=>search(e.target.value)}/></label>
+      <label>Find series <input placeholder="ONI, IOD, crop, real, Brent, rain…" value={q} onChange={e=>search(e.target.value)}/></label>
       <Grid rows={r.factors.filter((v:any)=>v.series.toLowerCase().includes(q.toLowerCase()))} columns={["series","day","age_days","val","unit","trailing_z","crop_change_pct","status","origin"]}/>
       <details><summary>Available history and source files</summary>
         <Grid rows={r.coverage} columns={["series","first_day","last_day","records","unit","origin"]}/>

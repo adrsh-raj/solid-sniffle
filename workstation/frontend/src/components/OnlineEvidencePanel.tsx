@@ -70,8 +70,8 @@ export function Overview({report}:{report:any}) {
   if(!report?.notice && !report?.overview) return null;
   return <section className="qd-overview">
     {report.overview && <h3>Research overview · Qwen</h3>}
-    {report.overview?.map((row:any,i:number)=><p key={i}>{row.claim} {row.sources.map((n:number)=>
-      <a key={n} href={report.sources[n-1].url} target="_blank" rel="noreferrer">[{n}] </a>)}</p>)}
+    {report.overview?.map((row:any,i:number)=><React.Fragment key={i}>{row.section&&row.section!==report.overview[i-1]?.section&&<h4>{row.section}</h4>}<p>{row.claim} {row.sources.map((n:number)=>
+      <a key={n} href={report.sources[n-1].url} target="_blank" rel="noreferrer">[{n}] </a>)}</p></React.Fragment>)}
     {report.comparisons?.map((v:any,i:number)=><details key={i} open={v.conflict}>
       <summary>FY ending {v.fy_end} · {v.scope} {v.metric} · {v.conflict?"Conflicting figures":"Matching figures"} · {v.preferred?"Preferred ₹"+v.preferred.crore+" crore":"Unresolved"}</summary>
       {v.observations.map((x:any,j:number)=><p key={j}><a href={report.sources[x.source-1].url} target="_blank" rel="noreferrer">[{x.source}]</a> {x.excerpt}</p>)}

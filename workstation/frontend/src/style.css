@@ -597,3 +597,6 @@ button[aria-busy="true"]::before {
 .qd-lab .qd-head select{max-width:100%}
 .qd-lab .qd-controls>select{width:auto}
 .qd-lab .qd-controls label:first-child{min-width:min(290px,100%)}
+.qd-overview h4{color:#64e2ce;font:650 14px system-ui;margin:20px 0 6px}
+.qd-overview>p{line-height:1.75;max-width:78ch}
+.qd-reading h4{margin-top:20px;font-size:16px;letter-spacing:0}

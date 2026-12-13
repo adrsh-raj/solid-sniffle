@@ -347,3 +347,103 @@ class Continuation(unittest.TestCase):
         with self.assertRaises(ValueError):
             d.ask(d.Question(question="risk", quick=True, progress_id=key))
         self.assertEqual(d.progress(key), {})
+
+    def test_index_selects_constituent_ids_not_index_or_other_stocks(self):
+        index = {"symbols": ["NIFTY50_IDX"], "instrument_ids": ["NSE_INDEX|Nifty 50"]}
+        equity = {
+            "kind": "historical",
+            "segment": "NSE_EQ",
+            "frequency": "1d",
+            "adjustment": "raw",
+            "instrument_ids": [f"NSE_EQ|{i}" for i in range(51)],
+        }
+        stamp = "2022-01-01T16:00:00+05:30"
+        with data.database() as db:
+            for key, meta in [("idx", index), ("basket", equity)]:
+                db.execute("insert into datasets values (?,?)", [key, json.dumps(meta)])
+            db.executemany(
+                "insert into membership_intervals values (?,?,?,?,?,?,?,?)",
+                [
+                    (
+                        "NIFTY50",
+                        f"NSE_EQ|{i}",
+                        f"EQ{i}",
+                        "2020-01-01",
+                        None,
+                        stamp,
+                        "NSE_CURRENT_CONSTITUENT_BACKFILL_SURVIVORSHIP_BIAS_PRESENT",
+                        True,
+                    )
+                    for i in range(50)
+                ],
+            )
+        choice = d.baskets("idx")["choices"][0]
+        self.assertEqual(choice["dataset"], "basket")
+        cfg = d.Scan(
+            dataset="basket",
+            lookback=6,
+            universe="Snapshot",
+            mode="signals_only",
+            constituents="NIFTY50",
+            roster_at=choice["at"],
+        )
+        frame = pd.DataFrame(
+            [
+                {
+                    "timestamp": day,
+                    "available_at": day + pd.Timedelta(hours=16),
+                    "open": 10,
+                    "close": 12,
+                    "volume": 100,
+                    "instrument_id": f"NSE_EQ|{i}",
+                    "symbol": f"EQ{i}",
+                }
+                for i in range(51)
+                for day in pd.bdate_range("2020-01-01", periods=14, tz="Asia/Kolkata")
+            ]
+        )
+        with patch.object(data, "load_bars_as_of", return_value=frame):
+            _, _, close, *_ = d.inputs(cfg)
+            self.assertEqual(set(close.columns), {f"EQ{i}" for i in range(50)})
+            with self.assertRaisesRegex(ValueError, "Snapshot"):
+                d.inputs(cfg.model_copy(update={"mode": "verified"}))
+            with self.assertRaisesRegex(ValueError, "complete"):
+                d.inputs(cfg.model_copy(update={"roster_at": "unavailable"}))
+
+    def test_saved_report_qwen_retry_keeps_original_and_uses_both_companies(self):
+        import httpx
+
+        facts = {s: {"fiscal": [{"FY": "2022-23", "profit": 10}]} for s in ["A", "B"]}
+        original = save_report(
+            {
+                "results": {
+                    "financials": facts,
+                    "regression": [],
+                    "risk": {},
+                    "trend": {},
+                    "regimes": {},
+                },
+                "notes": {"status": "Python only"},
+                "flows": [],
+            },
+            "compare",
+            self.root,
+        )
+        key = original["report_id"]
+        with patch(
+            "workstation.data_layer.quant_tools.explain_evidence",
+            side_effect=httpx.ReadTimeout("timeout"),
+        ), self.assertRaises(d.HTTPException):
+            d.interpret(key)
+        with patch(
+            "workstation.data_layer.quant_tools.explain_evidence",
+            return_value="Comparison",
+        ) as model:
+            out = d.interpret(key)
+            self.assertEqual(
+                set(json.loads(model.call_args.args[1])["financials"]), {"A", "B"}
+            )
+            self.assertEqual(out["notes"]["comparison"], "Comparison")
+            more = d.interpret(out["report_id"], "financials")
+            self.assertEqual(more["notes"]["sections"]["financials"], "Comparison")
+        self.assertEqual(d.reopen(key), original)

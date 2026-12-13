@@ -1,6 +1,7 @@
 """On-demand reading of the exact NSE document selected in Research."""
 
 import io
+import json
 import os
 import re
 from urllib.parse import urlsplit
@@ -116,11 +117,42 @@ def digest_pages(url, pages):
     }
 
 
-def explain_evidence(instruction: str, evidence: str) -> str:
+def read_generation(base, request, on_progress=None):
+    # Read timeout measures silence between chunks, not total generation time.
+    parts = []
+    with httpx.stream(
+        "POST",
+        base + "/api/chat",
+        json=request,
+        timeout=httpx.Timeout(
+            float(os.getenv("QUANTDESK_QWEN_IDLE_SECONDS", "300")), connect=5
+        ),
+    ) as response:
+        response.raise_for_status()
+        for line in response.iter_lines():
+            if not line.strip():
+                continue
+            chunk = json.loads(line)
+            if chunk.get("error"):
+                raise ValueError("Model rejected request")
+            text = (chunk.get("message") or {}).get("content") or ""
+            if text:
+                parts.append(text)
+                if on_progress and len(parts) % 20 == 0:
+                    on_progress(len(parts))
+            if chunk.get("done") is True:
+                return {
+                    "message": {"content": "".join(parts)},
+                    "done_reason": chunk.get("done_reason"),
+                }
+    raise ValueError("Interrupted model stream")
+
+
+def explain_evidence(instruction: str, evidence: str, *, on_progress=None) -> str:
     base = os.environ.get("QUANTDESK_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
     request = {
         "model": os.getenv("QUANTDESK_MODEL", "qwen3:4b"),
-        "stream": False,
+        "stream": True,
         "think": False,
         "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 3000},
         "messages": [
@@ -130,21 +162,32 @@ def explain_evidence(instruction: str, evidence: str) -> str:
     }
     if "Return only JSON" in instruction:
         request["format"] = "json"
+        request["options"]["num_predict"] = 256
     if "Return JSON array" in instruction:
         request["format"] = {
             "type": "array",
             "items": {
                 "type": "object",
-                "required": ["claim", "sources"],
+                "required": ["claim", "sources", "section"],
                 "properties": {
+                    "section": {
+                        "type": "string",
+                        "enum": [
+                            "Key finding",
+                            "Financial performance",
+                            "Expansion",
+                            "Risks and open questions",
+                            "Evidence gaps",
+                        ],
+                    },
                     "claim": {"type": "string"},
                     "sources": {"type": "array", "items": {"type": "integer"}},
                 },
             },
         }
-    reply = httpx.post(base + "/api/chat", timeout=240, json=request)
-    reply.raise_for_status()
-    payload = reply.json()
+    if len(evidence) < 9000 and request["options"]["num_predict"] <= 3000:
+        request["options"]["num_ctx"] = 8192
+    payload = read_generation(base, request, on_progress)
 
     def final_text(response):
         content = str((response.get("message") or {}).get("content") or "")
@@ -161,9 +204,8 @@ def explain_evidence(instruction: str, evidence: str) -> str:
     request["messages"].append(
         {"role": "assistant", "content": "<think>\n\n</think>\n\n"}
     )
-    retry = httpx.post(base + "/api/chat", timeout=240, json=request)
-    retry.raise_for_status()
-    summary = final_text(retry.json())
+    request["options"]["num_ctx"] = 16384
+    summary = final_text(read_generation(base, request, on_progress))
     if not summary:
         raise ValueError("Ollama returned no complete final answer after retry.")
     return summary

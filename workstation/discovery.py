@@ -19,7 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from . import data
 from .data_layer.pit import parse_ist_timestamp_series, resolve_membership_panel
-from .data_layer.quant_tools import research
+from .data_layer.quant_tools import research, write_notes
 from .data_layer.reporting import Selection, explain_selection, save_report
 from .engine.delivery import (
     EXCHANGE,
@@ -50,6 +50,8 @@ ACTIVE = set()
 class Scan(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     dataset: str = Field(min_length=1, max_length=160)
+    constituents: Literal["NIFTY50", "NIFTY100", "NIFTY200", "NIFTY500"] | None = None
+    roster_at: str | None = Field(default=None, max_length=64)
     mode: Literal["verified", "signals_only"] = "verified"
     universe: Literal["NIFTY200", "Snapshot"] = "NIFTY200"
     engines: list[str] = Field(
@@ -106,6 +108,31 @@ def reopen(key: str):
     if hashlib.sha256(raw).hexdigest() != key:
         raise ValueError("Report revision mismatch")
     return {**json.loads(raw), "report_id": key}
+
+
+@router.post("/reports/{key}/interpret")
+def interpret(key: str, topic: str = "overview"):
+    report = reopen(key)
+    notes = write_notes(
+        report["question"], report["results"], report["flows"], topic=topic
+    )
+    if "comparison" not in notes:
+        raise HTTPException(503, notes["status"])
+    prior = report.get("notes", {})
+    if topic != "overview":
+        if not prior.get("comparison"):
+            prior = {
+                **prior,
+                "status": "Qwen section available. Generate a full brief for the overall comparison.",
+            }
+        notes = {
+            **prior,
+            "sections": {**prior.get("sections", {}), topic: notes["comparison"]},
+        }
+    elif prior.get("sections"):
+        notes["sections"] = prior["sections"]
+    report.pop("report_id")
+    return save_report({**report, "notes": notes}, report["question"], data.ROOT)
 
 
 @router.post("/research")
@@ -251,6 +278,92 @@ def attach_features(dataset: str, file: UploadFile):
     return {"rows": len(features), "revision": hashlib.sha256(raw).hexdigest()}
 
 
+INDEX_SIZES = {"NIFTY50": 50, "NIFTY100": 100, "NIFTY200": 200, "NIFTY500": 500}
+
+
+def roster(db, name, at=None):
+    # One published snapshot only. Never union constituents from different vintages.
+    rows = db.execute(
+        """SELECT instrument_id, symbol, available_at FROM membership_intervals
+        WHERE universe_id=? AND source='NSE_CURRENT_CONSTITUENT_BACKFILL_SURVIVORSHIP_BIAS_PRESENT'
+        AND is_member AND effective_to IS NULL ORDER BY available_at DESC""",
+        [name],
+    ).fetchall()
+    at = at or (rows[0][2] if rows else None)
+    selected = [(i, s) for i, s, t in rows if t == at]
+    ids = dict(selected)
+    if (
+        len(selected) != INDEX_SIZES[name]
+        or len(ids) != len(selected)
+        or len(set(ids.values())) != len(ids)
+        or not all(i.startswith("NSE_EQ|") and s for i, s in selected)
+    ):
+        raise ValueError(
+            f"{name} requires one complete, unambiguous constituent snapshot. Sync membership in F8."
+        )
+    return ids, at
+
+
+@router.get("/baskets/{dataset}")
+def baskets(dataset: str):
+    with data.database() as db:
+        catalog = {
+            i: json.loads(raw)
+            for i, raw in db.execute("SELECT id,meta FROM datasets").fetchall()
+        }
+        meta = catalog.get(dataset, {})
+        if equity_snapshot(meta):
+            return {"equity": True, "choices": []}
+        names = [n for n in INDEX_SIZES if n + "_IDX" in meta.get("symbols", [])]
+        if not names or not all(
+            i.startswith("NSE_INDEX|") for i in meta.get("instrument_ids", [])
+        ):
+            raise ValueError(
+                "Select a daily NSE equity basket or a supported Nifty index. Mixed and macro data belong in Python research."
+            )
+        choices = []
+        for name in names:
+            try:
+                ids, at = roster(db, name)
+            except ValueError as exc:
+                choices.append({"name": name, "error": str(exc)})
+                continue
+            candidates = []
+            for key, m in catalog.items():
+                if (
+                    m.get("frequency") != "1d"
+                    or not equity_snapshot(m)
+                    or m.get("synthetic")
+                    or m.get("kind") != "historical"
+                    or m.get("scope_identity", {}).get("forward_only")
+                    or m.get("adjustment") not in ("raw", "vendor-adjusted")
+                ):
+                    continue
+                overlap = len(set(ids).intersection(m.get("instrument_ids") or []))
+                candidates.append(
+                    (overlap, str(m.get("last") or ""), m.get("rows", 0), key)
+                )
+            count, _, _, key = max(candidates, default=(0, "", 0, ""))
+            if count != len(ids):
+                choices.append(
+                    {
+                        "name": name,
+                        "error": f"{count}/{len(ids)} members covered. Import a daily {name} equity basket in F8.",
+                    }
+                )
+            else:
+                choices.append(
+                    {
+                        "name": name,
+                        "dataset": key,
+                        "label": catalog[key].get("name"),
+                        "count": count,
+                        "at": at,
+                    }
+                )
+        return {"equity": False, "choices": choices}
+
+
 @router.get("/window/{dataset}")
 def decision_window(dataset: str, lookback: int = 20):
     if not 6 <= lookback <= 252:
@@ -286,6 +399,21 @@ def inputs(cfg, prospective=False):
         if not row:
             raise ValueError("Dataset absent. Import historical daily bars in F8.")
         meta = json.loads(row[0])
+        if cfg.constituents:
+            if (
+                prospective
+                or cfg.mode != "signals_only"
+                or cfg.universe != "Snapshot"
+                or not cfg.roster_at
+            ):
+                raise ValueError(
+                    "Current constituents require Snapshot and Ranks only. No historical verification or orders."
+                )
+            ids, _ = roster(db, cfg.constituents, cfg.roster_at)
+            if not set(ids).issubset(meta.get("instrument_ids", [])):
+                raise ValueError(
+                    "Selected equity data does not cover the constituent list."
+                )
         intervals = (
             db.execute(
                 "SELECT * FROM membership_intervals WHERE universe_id IN ('NIFTY200','NIFTY_200')"
@@ -325,6 +453,16 @@ def inputs(cfg, prospective=False):
         holdout = {"cutoff_date": "forward-only"}
     else:
         bars, holdout = slice_excluding_holdout(cfg.dataset, bars, root=data.ROOT)
+    if cfg.constituents:
+        if "instrument_id" not in bars:
+            raise ValueError(
+                "Equity bars need instrument IDs for constituent selection."
+            )
+        bars = bars.loc[bars.instrument_id.isin(ids)].copy()
+        if bars.empty or not bars.symbol.eq(bars.instrument_id.map(ids)).all():
+            raise ValueError(
+                "No matching equity bars or conflicting constituent symbols."
+            )
     if "available_at" not in bars:
         raise ValueError("Missing bar available_at evidence")
 
@@ -653,6 +791,14 @@ def worker(rid, lockfile=None):
                         "No eligible signals. Check continuous price history and engine inputs. "
                         + note
                     )
+                if cfg.constituents:
+                    eligible = int(
+                        close.iloc[i - cfg.lookback : i + 1].notna().all().sum()
+                    )
+                    note = (
+                        f"{cfg.constituents} · {eligible}/{INDEX_SIZES[cfg.constituents]} eligible current constituents · "
+                        + note
+                    )
                 note = (
                     f"{day} · {close.attrs.get('excluded', 0)} invalid bars excluded across development data · "
                     + note
@@ -925,6 +1071,8 @@ def forward(rid: str, request: ForwardInput):
     if info["state"] != "complete":
         raise ValueError("Choose a completed trial")
     base = Scan(**info["config"])
+    if base.constituents:
+        raise ValueError("Current constituent snapshots are exploratory only.")
     if request.dataset == base.dataset:
         raise ValueError("Choose a separate fresh snapshot")
     cal = get_calendar(request.calendar, root=data.ROOT)

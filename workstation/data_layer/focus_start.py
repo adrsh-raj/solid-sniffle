@@ -8,6 +8,7 @@ import math
 import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import webbrowser
 from concurrent.futures import ThreadPoolExecutor
@@ -160,6 +161,7 @@ def refresh(root):
             ImportError,
             httpx.HTTPError,
             duckdb.Error,
+            sqlite3.Error,
         ) as exc:
             warnings.append(f"{label} · {type(exc).__name__}")
             print(warnings[-1], flush=True)
@@ -319,6 +321,13 @@ def refresh(root):
         ).fetchone()[0]
         if count != 50:
             warnings.append(f"{count}/50 closes on latest index day")
+    from .nse_evidence import backfill, publish, refresh_if_due
+
+    step(
+        "NSE Indices and corporate action archive", lambda: refresh_if_due(root, index)
+    )
+    step("Resuming legacy NSE daily files", lambda: backfill(root))
+    step("Publishing daily datasets to terminal", lambda: publish(root))
     status = {
         "checked": datetime.now(IST).isoformat(timespec="seconds"),
         "nifty": str(index),

@@ -501,6 +501,11 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
             {/* 2. Company / Equity Catalog Resolution + Disambiguation + Price History + Latest Filing + Search Online */}
             {askResult.intent === "company_research" && (
               <div className="stack-sm" style={{ marginTop: 10 }} data-testid="company-research-view">
+                {askResult.nse_actions?.length>0&&<details className="panel-card">
+                  <summary>NSE corporate actions · latest {askResult.nse_actions.length} by ex-date</summary>
+                  <p>Symbol matches only. Check ISIN and announcement time before historical use.</p>
+                  {askResult.nse_actions.map((a:any,i:number)=><p key={i}><a href={a.url} target="_blank" rel="noreferrer">{a.ex_date} · {a.isin}</a>　{a.subject}</p>)}
+                </details>}
                 {/* Plausible Matches Selector */}
                 {(askResult.matches || []).length > 0 && (
                   <div className="panel-card" style={{ background: "#081018", padding: 8 }} data-testid="company-matches-bar">

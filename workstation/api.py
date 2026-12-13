@@ -334,6 +334,7 @@ def datasets(include_synthetic: bool = Query(False)):
         key=lambda m: (
             not bool(m.get("synthetic")),
             str(m.get("frequency") or "1d") == "1d",
+            bool(allowed and m.get("segment")=="NIFTY_50" and len(m.get("symbols",[]))==50),
             len(m.get("symbols") or []),
             int(m.get("rows") or 0),
             str(m.get("id") or ""),

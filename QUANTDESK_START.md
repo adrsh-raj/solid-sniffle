@@ -1,5 +1,7 @@
 # QuantDesk • Nifty 50 and Gold
 
+[Data architecture, source coverage and research gates](workstation/DATA_ARCHITECTURE.md)
+
 Linux, Python 3.11 with venv. Run from the existing solid-sniffle directory. A checkout needs Node.js and npm for the initial UI build.
 
 ```bash

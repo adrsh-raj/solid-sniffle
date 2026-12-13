@@ -330,6 +330,13 @@ def load_auxiliary_optional_data(
                     continue
             if parts:
                 opt["india_vix"] = pd.concat(parts, ignore_index=True).sort_values("timestamp")
+    if not bars.empty and "timestamp" in bars and "symbol" in bars and ("NIFTY50_IDX" in set(bars.symbol) or ("instrument_id" in bars and bars.instrument_id.astype(str).str.startswith("NSE_EQ|").all())):
+        from .nse_evidence import calendar
+        dates = pd.to_datetime(bars.timestamp, utc=True).dt.tz_convert("Asia/Kolkata")
+        first, last = str(dates.min().date()), str(dates.max().date())
+        reviews = [e for e in calendar(data.ROOT) if first <= e["event_date"] <= last]
+        if reviews:
+            opt["event_calendar"] = reviews
     return opt
 
 

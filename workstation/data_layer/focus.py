@@ -540,7 +540,8 @@ def view(day: date | None = None, asset: Literal["nifty50", "gold"] = "nifty50")
     try:
         with closing(duckdb.connect(str(path), read_only=True)) as db:
             db.execute("set timezone='Asia/Kolkata'")
-            return snapshot(db, day or default_day(db, asset), asset)
+            from .nse_evidence import enrich
+            return enrich(data.ROOT,snapshot(db, day or default_day(db, asset), asset))
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -632,7 +633,8 @@ def main():
     with closing(duckdb.connect(str(root / "focus.duckdb"), read_only=True)) as db:
         db.execute("set timezone='Asia/Kolkata'")
         day = args.day or default_day(db, args.asset)
-        report = snapshot(db, day, args.asset)
+        from .nse_evidence import enrich
+        report = enrich(root,snapshot(db, day, args.asset))
         if args.export:
             with args.export.open("x") as f:
                 json.dump(report, f, default=str, indent=2, allow_nan=False)

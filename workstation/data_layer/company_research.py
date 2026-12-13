@@ -526,6 +526,15 @@ def resolve_company_query(
     )
     top_matches = scored[: max(1, min(limit, 12))]
     # Filter weak tail matches only if top match is overwhelmingly stronger and tail didn't match all tokens
+    if not top_matches and not instrument_id and 1<=len(core_tokens)<=4 and len(core_tokens[0])>=6:
+        # A single edit in the issuer token is allowed only for a unique NSE equity.
+        def near(conn):
+            return conn.execute("""select internal_id,company_name from instrument_master where segment='NSE_EQ' and instrument_type='EQ' and active and levenshtein(upper(symbol),?)=1 limit 3""",[core_tokens[0].upper()]).fetchall()
+        suggestions=_with_db(db,resolved_root,near)
+        if len(suggestions)==1 and all(t.upper() in (suggestions[0][1] or '').upper() for t in core_tokens[1:]):
+            candidate=resolve_company_query(query,instrument_id=suggestions[0][0],limit=limit,db=db,root=root)
+            candidate["spelling_suggestion"]=True
+            return candidate
     if not top_matches:
         return {
             "matched": False,
@@ -1097,7 +1106,7 @@ def build_company_ask_response(
     sid = selected["instrument_id"]
     price_history = get_company_price_history(sid, timeframe="1d", max_points=260, db=db, root=resolved_root)
 
-    run_filing = bool(include_filing or resolution["action_hint"] == "latest_filing")
+    run_filing = not resolution.get("spelling_suggestion") and bool(include_filing or resolution["action_hint"] == "latest_filing")
     latest_filing = (
         fetch_company_latest_filing(
             sid,
@@ -1131,6 +1140,10 @@ def build_company_ask_response(
             f"0 local daily OHLCV bars are currently cached. Use Latest filing or Search online below."
         )
 
+    if resolution.get("spelling_suggestion"):
+        headline="Possible spelling match · verify the symbol before using this evidence. "+headline
+    from .nse_evidence import evidence
+    actions=evidence(resolved_root,queried_dt.date(),selected["symbol"]).get("actions",[]) if selected["segment"]=="NSE_EQ" else []
     if latest_filing and latest_filing.get("primary_filing"):
         pf = latest_filing["primary_filing"]
         headline += f" Latest verified filing: {pf['filing_type']} ({pf['filing_date']})."
@@ -1149,6 +1162,7 @@ def build_company_ask_response(
         "answer": headline,
         "database_summary": headline,
         "queried_at_ist": queried_at_ist,
+        "nse_actions": actions,
         "selected_instrument": selected,
         "matches": resolution["matches"],
         "action_hint": resolution["action_hint"],

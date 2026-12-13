@@ -246,10 +246,18 @@ def write_notes(question, outputs, flows, update=lambda *args: None, topic="over
             for row in f.get("fiscal", [])
             if any(row.get(k) is not None for k in ("revenue", "profit", "eps"))
         ]
-    packet = {"question": question, "flows_in_INR_crore": sorted(flows), "focus": topic}
+    packet = {
+        "issuer_evidence": {
+            sym: info.get("links", {})
+            for sym, info in outputs.get("financials", {}).items()
+        },
+        "question": question,
+        "flows_in_INR_crore": sorted(flows),
+        "focus": topic,
+    }
     if topic == "overview":
         packet.update(
-            financials={s: rows[-4:] for s, rows in fiscal.items()},
+            financials={s: rows for s, rows in fiscal.items()},
             risk=outputs["risk"],
             trend=outputs["trend"],
             regimes=outputs["regimes"],
@@ -276,7 +284,7 @@ def write_notes(question, outputs, flows, update=lambda *args: None, topic="over
             "Contrast company performance with market risk when present. Explain beta direction as y versus x. "
             "For financials focus, cover every observed year, skip empty years explicitly. For other focused sections interpret only the supplied statistics. "
             "Use exact supplied figures and dates. Revenue and profit in INR crore, EPS in INR, daily changes and risks in percent except named flows. "
-            "Never invent a cause, forecast, sentiment or target price. No commands to trade. Keep overview to roughly 300 words. Focused sections may go deeper.",
+            "Never invent a cause, forecast, sentiment or target price. No commands to trade. Connect issuer, ISIN, dated exchange actions and fiscal results. Mention the source and effective date of material actions. Distinguish announcement time from ex-date. Flag missing timestamps and competing explanations. Cover relevant years in depth, without repeating fields.",
             body,
             on_progress=lambda n: update(
                 f"Qwen · writing {topic} · {n} chunks received"
@@ -311,6 +319,20 @@ def research(
             raise ValueError(f"Specify an unambiguous NSE symbol for {name}")
         m = matches[0]
         symbol = m["symbol"]
+        if m.get("match_reason") == "user selected match" and name.upper() != symbol:
+            warnings.append(
+                f"Possible spelling match for {name}: {symbol}. Verify the issuer."
+            )
+        from .nse_evidence import evidence
+
+        links = {
+            "isin": m["isin"],
+            "issuer": m["company_name"],
+            "nse_actions": evidence(
+                root, datetime.now(ZoneInfo("Asia/Kolkata")).date(), symbol
+            ).get("actions", [])[:4],
+        }
+
         if sync:
             from .upstox_institutional import sync_upstox_fundamentals
 
@@ -325,6 +347,7 @@ def research(
         f = financial_evidence(None, root, m["isin"])
         facts[symbol] = {
             **f,
+            "links": links,
             "fiscal": fiscal(f["quarterly_inr_crore"], annual=f["annual"]),
         }
         bars = get_company_price_history(
@@ -363,6 +386,44 @@ def research(
     }
     for key in dict.fromkeys(aliases.get(k.upper(), k.upper()) for k in catalog):
         update("Loading series · " + key)
+        from pathlib import Path
+
+        if (
+            key in ("NIFTY50_TRI", "NIFTY50_INDEX")
+            and (Path(root) / "nse.sqlite").exists()
+        ):
+            from .nse_evidence import levels
+
+            raw = levels(root, "tri" if key == "NIFTY50_TRI" else "pr")
+            if raw:
+                series[key] = pd.Series(dict(raw)).pct_change(fill_method=None) * 100
+                coverage[key] = {
+                    "sources": ["NSE Indices historical data"],
+                    "unit": "change %",
+                }
+                continue
+        if (
+            key in ("GOLD_COMEX_USD", "BRENT_SPOT", "RATIO_GOLD_BRENT", "VIX")
+            and (Path(root) / "focus.duckdb").exists()
+        ):
+            from contextlib import closing
+
+            import duckdb
+
+            with closing(
+                duckdb.connect(str(Path(root) / "focus.duckdb"), read_only=True)
+            ) as db:
+                raw = db.execute(
+                    "select day,val from observations where series=? order by day",
+                    ["GOLD" if key == "GOLD_COMEX_USD" else key],
+                ).fetchall()
+            if raw:
+                series[key] = pd.Series(dict(raw)).pct_change(fill_method=None) * 100
+                coverage[key] = {
+                    "sources": ["QuantDesk focus observations"],
+                    "unit": "change %",
+                }
+                continue
         obs = load_series_observations(key, root=root)["observations"]
         if not obs:
             raise ValueError(f"No observations for {key}")

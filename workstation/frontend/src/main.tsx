@@ -1180,7 +1180,7 @@ function TerminalApp() {
                       </span>
                     </label>
                     <span className={s.available ? "ok-txt" : "bad-txt"} style={{ fontSize: 10 }}>
-                      {s.available ? s.output_type.toUpperCase() : (s.readiness_state === "INSUFFICIENT_HISTORY" ? "SHORT HIST" : s.readiness_state === "INSUFFICIENT_INSTRUMENTS" ? "NEED BASKET" : "NEEDS DATA")}
+                      {s.available ? s.output_type.toUpperCase() : (s.readiness_state === "INSUFFICIENT_HISTORY" ? `SHORT HIST ${s.observed_max_bars??0}/${s.required_history_bars??"?"}` : s.readiness_state === "INSUFFICIENT_INSTRUMENTS" ? "NEED BASKET" : "NEEDS DATA")}
                     </span>
                   </div>
                 ))}

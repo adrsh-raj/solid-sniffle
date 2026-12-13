@@ -42,6 +42,24 @@ export function Focus({active}:{active:boolean}){
         <p>Quotes are separate by product and unit. Monthly averages, vendor bars and futures are not interchangeable.</p>
         <Grid rows={r.prices} columns={["series","day","val","unit","origin"]}/>
       </>:<>
+        {r.nse&&<>
+          <details><summary>Research v2 · development trials · {r.nse.v2?.length||0} recent runs</summary>
+            <p>Reconstructed membership · residual and overnight factors · assumed costs. Missing point-in-time records block promotion. Preview with <code>bash start-quantdesk.sh v2</code>.</p>
+            {r.nse.v2?.map((t:any)=><details key={t.id}><summary>{t.id} · {t.state} · {t.cohorts} cohorts</summary><pre>{JSON.stringify(t.report,null,2)}</pre></details>)}
+          </details>
+          <h3>NSE Indices · price and total return</h3>
+          <Grid rows={r.nse.benchmarks} columns={["series","day","level"]}/>
+          <details><summary>Official archive coverage and corporate actions</summary>
+            <Grid rows={r.nse.coverage} columns={["series","first_day","last_day","records"]}/>
+            <p>Latest 40 ex-dates for the selected roster. Missing announcement times block predictive use. Raw archive closes can differ from adjusted vendor quotes.</p>
+            <Grid rows={r.nse.actions||[]} columns={["symbol","isin","ex_date","subject","available_at"]}/>
+            <h3>Estimated capital weights · same-day raw closes</h3>
+            {Object.keys(r.nse.cap_estimates||{}).length ? <Grid rows={Object.entries(r.nse.cap_estimates).map(([symbol,weight_pct])=>({symbol,weight_pct}))} columns={["symbol","weight_pct"]}/> : <p>Blocked until all 50 dated memberships, raw closes, share counts and applicable float factors are present.</p>}
+            {r.nse.released_factors?.length>0&&<><h3>Released crops and rainfall · latest 25</h3><Grid rows={r.nse.released_factors} columns={["symbol","field","period","available_at","value","unit","revision","source"]}/></>}
+            <h3>Raw bhavcopy · roster or recent snapshot matches only</h3>
+            <Grid rows={r.nse.raw_bars||[]} columns={["symbol","opening","closing","volume"]}/>
+          </details>
+        </>}
         <p>{r.history.first_day} to {r.history.last_day} · {r.history.sessions} roster sessions · {r.history.full_prices} with 50 closes · {r.history.weighted_sessions} with imported daily weights</p>
         <p role="status">{r.members.length===0?"No roster for this date. No substitution from current stocks.":r.members[0].kind==="RECONSTRUCTED"?"Reconstructed membership · symbol matches only. Daily weights unavailable. Verify aliases and corporate actions before testing.":"Imported day file · structural checks only."}</p>
         {r.special_lines.length>0&&<><h3>Temporary demerger lines · inspect separately</h3><Grid rows={r.special_lines} columns={["entity","from_day","listing","until_exclusive","state"]}/>{r.special_lines.map((line:any)=><a key={line.entity} href={line.notice} target="_blank" rel="noreferrer">Exchange notice · {line.entity}</a>)}</>}
@@ -49,8 +67,8 @@ export function Focus({active}:{active:boolean}){
         <Grid rows={r.members} columns={["symbol","isin","weight_pct","opening","closing","volume","deliv_per","ex_events","origin"]}/>
         <p>Financial disclosures received by cutoff · {r.financials.length} matched issuers. Available statements are included in the JSON export.</p>
         <h3>Latest reconstructed change by selected date</h3>
-        <Grid rows={r.changes} columns={["effective_day","action","symbol","evidence"]}/>
-        <details><summary>All recorded replacements through this date</summary><Grid rows={r.change_log} columns={["effective_day","action","symbol","evidence"]}/></details>
+        <Grid rows={r.changes} columns={["announcement_date","effective_day","action","symbol","evidence"]}/>
+        <details><summary>All recorded replacements through this date</summary><Grid rows={r.change_log} columns={["announcement_date","effective_day","action","symbol","evidence"]}/></details>
         {!!r.anchor_history?.snapshots&&<details open={!r.members.length}>
           <summary>Historical snapshots · {r.anchor_history.first_day} to {r.anchor_history.last_day} · {r.anchor_history.snapshots} rosters · {r.anchor_history.weighted} with percentages</summary>
           <p>Community archive · static sectors · some periods reconstructed. Anchor percentages apply to the snapshot date. Estimated percentages use price changes through {r.date} assuming constant shares and float. Blank weights are unknown.</p>
@@ -289,7 +307,7 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
       <article><div className="qd-controls"><label>NSE symbols<input value={symbols} placeholder="MARKSANS, CIPLA" onChange={e=>setSymbols(e.target.value)}/></label>
         <label>Catalogue series IDs<input value={catalog} placeholder="GOLD_COMEX_USD, USDINR_FRED_H10" onChange={e=>setCatalog(e.target.value)}/></label></div>
         <label><input type="checkbox" checked={sync} onChange={e=>setSync(e.target.checked)}/> Refresh selected company fundamentals from Upstox before analysis</label>
-        <p>Leave selections empty for Qwen to identify companies and series, or enter comma-separated IDs, e.g. GOLD_COMEX_USD, USDINR_FRED_H10, FII_CASH_DAILY_NSE, DII_CASH_DAILY_NSE or NIFTY50_INDEX.</p>
+        <p>Leave selections empty for Qwen to identify companies and series, or enter comma-separated IDs, e.g. NIFTY50_TRI, BRENT_SPOT, RATIO_GOLD_BRENT, VIX, GOLD_COMEX_USD, USDINR_FRED_H10, FII_CASH_DAILY_NSE, DII_CASH_DAILY_NSE or NIFTY50_INDEX.</p>
         <label><input type="checkbox" checked={quick} onChange={e=>setQuick(e.target.checked)}/> Python only · skip Qwen for a faster report (enter symbols or series)</label>
         <textarea value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Compare growth, drawdowns and relationship with currency changes…"/>
         <button disabled={busy||!question.trim()} onClick={analyse}>{busy?"Reading evidence and running tools…":"Run Python research"}</button></article>

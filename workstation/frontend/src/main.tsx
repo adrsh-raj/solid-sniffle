@@ -1,4 +1,4 @@
-import {Discovery,Focus} from "./components/Discovery";
+import {Discovery} from "./components/Discovery";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
@@ -204,6 +204,12 @@ function TerminalApp() {
         : (activeRun.config?.strategy !== primaryStrategy || activeRun.config?.dataset !== datasetId || (activeRun.config?.symbol || "") !== selectedSymbol)
     ),
   );
+
+  useEffect(() => {
+    api<{warnings?: string[]}>("startup").then(status => {
+      if (status?.warnings?.length) setErrorMsg("Partial update · " + status.warnings.join(" · "));
+    }).catch(() => {});
+  }, []);
 
   async function refreshInitial() {
     try {
@@ -1721,18 +1727,4 @@ function TerminalApp() {
   );
 }
 
-function FocusDesk(){
-  const [state,setState]=useState<any>(null);
-  useEffect(()=>{api("startup").then(setState).catch(()=>setState({warnings:["Refresh status unavailable"]}))},[]);
-  return <main className="qd-lab" style={{height:"100vh"}}>
-    <h2>QuantDesk <small> / Nifty 50 &amp; Gold</small></h2>
-    {state&&<section aria-live="polite">
-      <strong>Nifty 50 · {state.nifty} · {state.closes}/50 closes　 |　 COMEX Gold · {state.gold}</strong>
-      <p>Checked {state.checked}</p>
-      {!!state.warnings.length&&<details open style={{color:"#ffc977"}}><summary>Partial update · some data may be stale</summary>
-        {state.warnings.map((s:string)=><div key={s}>{s}</div>)}</details>}
-    </section>}
-    <Focus active/>
-  </main>
-}
-createRoot(document.getElementById("root")!).render(document.documentElement.dataset.focus==="true"?<FocusDesk/>:<TerminalApp />);
+createRoot(document.getElementById("root")!).render(<TerminalApp />);

@@ -304,6 +304,20 @@ def strategy_detail(strategy_id: str):
     return plug.metadata()
 
 
+@app.get("/api/startup")
+def startup_status():
+    return getattr(app.state, "startup_status", {"warnings": []})
+
+
+def visible_dataset(meta, allowed):
+    if allowed is None:
+        return True
+    symbols = meta.get("symbols") or []
+    return bool(symbols) and not meta.get("synthetic") and all(
+        s in allowed or s.startswith(("GOLD FUT ", "GOLDM FUT ")) for s in symbols
+    )
+
+
 @app.get("/api/datasets")
 def datasets(include_synthetic: bool = Query(False)):
     with lock, data.database() as db:
@@ -314,6 +328,8 @@ def datasets(include_synthetic: bool = Query(False)):
                 "SELECT meta FROM datasets WHERE json_extract_string(meta, '$.synthetic') = 'false'"
             ).fetchall()
     parsed = [json.loads(x[0]) for x in rows]
+    allowed = getattr(app.state, "focus_symbols", None)
+    parsed = [m for m in parsed if visible_dataset(m, allowed)]
     parsed.sort(
         key=lambda m: (
             not bool(m.get("synthetic")),

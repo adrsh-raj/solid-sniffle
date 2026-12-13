@@ -19,9 +19,6 @@ from zoneinfo import ZoneInfo
 
 import duckdb
 import httpx
-from fastapi import FastAPI
-from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
 
 from . import focus
 from .downloader import access_token, sync_upstox_per_instrument_incremental
@@ -334,23 +331,27 @@ def refresh(root):
 
 
 def application(status):
-    dist = Path(__file__).resolve().parents[1] / "frontend" / "dist"
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    app.include_router(focus.router)
+    """Keep all terminal routes. Scope only the saved dataset picker."""
+    from ..api import app
 
-    @app.get("/api/startup")
-    def info():
-        return status
-
-    @app.get("/", response_class=HTMLResponse)
-    def page():
-        return (
-            (dist / "index.html")
-            .read_text()
-            .replace('<html lang="en">', '<html lang="en" data-focus="true">')
-        )
-
-    app.mount("/assets", StaticFiles(directory=dist / "assets"))
+    with closing(
+        duckdb.connect(str(Path(focus.data.ROOT) / "focus.duckdb"), read_only=True)
+    ) as db:
+        symbols = {
+            row[0]
+            for row in db.execute(
+                "select distinct symbol from members union select distinct symbol from eod"
+            ).fetchall()
+        }
+    app.state.focus_symbols = symbols | {
+        "NIFTY50_IDX",
+        "NIFTY50",
+        "NIFTY 50",
+        "GOLD",
+        "GC=F",
+        "GOLDBEES",
+    }
+    app.state.startup_status = status
     return app
 
 

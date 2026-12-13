@@ -12,6 +12,58 @@ function Grid({rows,columns,action}:{rows:any[],columns:string[],action?:(id:num
     <tbody>{rows.map((row,i)=><tr key={i}>{columns.map(c=><td key={c}>{typeof row[c]==="number"?["probability","mean_probability","hit_rate"].includes(c)?fmtNum(100*row[c])+"%":fmtNum(row[c],4):row[c]??"—"}</td>)}
       {action&&<td><button disabled={!!row.tracked} onClick={()=>action(row.id)}>{row.tracked?"Tracked":"Paper ticket"}</button></td>}</tr>)}</tbody></table></div>
 }
+function Portfolio({active}:{active:boolean}){
+  const [items,setItems]=useState<any>({sources:[],runs:[]});
+  const [source,choose]=useState(""),[selected,select]=useState("");
+  const [result,setResult]=useState<any>(null);
+  const [error,fail]=useState(""),[refresh,reload]=useState(0);
+  useEffect(()=>{
+    if(!active)return;
+    let stopped=false,timer:number|undefined;
+    async function load(){
+      try{
+        const list=await api("portfolio");
+        if(stopped)return;
+        setItems(list);
+        const id=selected||list.runs[0]?.id;
+        const row=id?await api("portfolio/"+id):null;
+        if(stopped)return;
+        setResult(row);fail("");
+        if(row&&row.done<row.total)timer=window.setTimeout(load,5000);
+      }catch(e){if(!stopped)fail(String(e))}
+    }
+    void load();
+    return ()=>{stopped=true;window.clearTimeout(timer)};
+  },[active,selected,refresh]);
+  const id=source||items.sources[0]?.id;
+  const r=result;
+  return <div hidden={!active}>
+    <article>
+      <div className="qd-head"><h3>Capital account · development replay</h3><button onClick={()=>reload(x=>x+1)}>Refresh portfolios</button></div>
+      <p>Assumed current fees · snapshot membership and adjusted prices can bias results. One account, no leverage. Cash earns zero.</p>
+      {error&&<p role="alert">{error}</p>}
+      {id?<><label>Source history <select value={id} onChange={e=>choose(e.target.value)}>{items.sources.map((s:any)=><option key={s.id} value={s.id}>{s.basket||"Equities"} · {s.sessions} sessions · {s.id}</option>)}</select></label>
+      <p>Check inputs in the terminal. Replace --plan with --run to start a separate account.</p>
+      <code style={{overflowWrap:"anywhere"}}>bash start-quantdesk.sh portfolio --source {id} --capital 1000000 --positions 10 --plan</code></>:<p>Requires a completed equity scan with assumed current costs.</p>}
+    </article>
+    {items.runs.length>0&&<article><label>Saved account <select value={selected||items.runs[0].id} onChange={e=>{select(e.target.value);setResult(null)}}>{items.runs.map((v:any)=><option key={v.id} value={v.id}>{v.id} · {v.done}/{v.total}</option>)}</select></label></article>}
+    {r&&<article>
+      <div className="qd-head"><h3>Account value · ₹{fmtNum(r.nav)}</h3><strong>Net {fmtNum(r.net_pct)}% · max drawdown {fmtNum(r.max_dd)}%</strong></div>
+      <p>Source {r.source} · {r.lookback} sessions · hold {r.horizon} · {r.scheduled_macro?"reconstructed DXY enabled":"scheduled DXY off"} · initial ₹{fmtNum(r.capital)} · cash ₹{fmtNum(r.cash)} · costs ₹{fmtNum(r.costs)} · {r.closed} closed · {r.missed} missed</p>
+      {r.done<r.total&&<><progress value={r.done} max={r.total}/> {r.done}/{r.total} saved · Auto-refresh every 5s<p>Resume if stopped</p><code>bash start-quantdesk.sh portfolio --resume {r.id} --run</code></>}
+      {(r.stale_sessions>0||r.holdings.length>0||r.invalid_cohorts>0)&&<p role="alert">{r.stale_sessions} stale sessions · {r.holdings.length} open positions marked at last available price · {r.invalid_cohorts} unusable sample baskets</p>}
+      {r.daily.length>0&&active&&<EChartBox height={320} option={{tooltip:{trigger:"axis",renderMode:"richText"},legend:{textStyle:{color:"#b7cad7"}},grid:{left:95,right:35},xAxis:{type:"category",data:r.daily.map((x:any)=>x.day)},yAxis:{type:"value"},dataZoom:[{type:"inside"},{type:"slider"}],series:["nav","cash"].map((key,i)=>({type:"line",name:i?"Cash ₹":"NAV ₹",showSymbol:false,color:i?"#d9af62":"#42ccb4",data:r.daily.map((x:any)=>Number(x[key].toFixed(2)))}))}}/>}
+      <h3>Entry decisions</h3>
+      <p>{Object.entries(r.decisions).map(([key,n])=>key+" · "+n).join("   /   ")}</p>
+      <p>Edge is a conservative estimate of basket gross return. The hurdle uses the highest round-trip cost percentage among orders plus 5 bps. Edge and hurdle are in percent.</p>
+      <Grid rows={r.daily.filter((x:any)=>x.reason).slice(-20).reverse().map((x:any)=>({...x,factors:x.factors.join(", ")}))} columns={["day","reason","regime","samples","edge_pct","hurdle_pct","factors"]}/>
+      <h3>Latest closed positions · ₹</h3>
+      <Grid rows={r.trades.slice(-30).reverse()} columns={["symbol","sector","signal","qty","entry_day","entry","exit_day","exit","buy_cost","sell_cost","net"]}/>
+      <button onClick={()=>downloadText("portfolio-"+r.id+".json",JSON.stringify(r,null,2))}>Download full account history</button>
+    </article>}
+  </div>
+}
+
 export function Report({report}:{report:any}){
   const [r,replace]=useState(report);
   const [writing,write]=useState(""),[failure,failed]=useState("");
@@ -165,7 +217,7 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
   }
   return <section className="qd-lab">
     <div className="qd-head"><div><small>QUANTDESK / F10</small><h2>Discovery</h2></div><strong>Paper only</strong></div>
-    <div className="qd-controls">{["Opportunity scanner","Python research"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</div>
+    <div className="qd-controls">{["Opportunity scanner","Portfolio","Python research"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</div>
     <div hidden={tab!=="Python research"}>
       {saved.length>0&&<label>Reopen saved report <select disabled={busy} value={report?.report_id||""} onChange={async e=>{
         if(!e.target.value)return;
@@ -182,7 +234,10 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
       {busy&&<Activity job={job} label={job?"Starting research":"Opening saved report"}/>}
       {researchError&&<p role="alert">{researchError}</p>}
       {report&&<><h3>{report.question}</h3><StableReport key={report.report_id} report={report}/></>}
-    </div><div hidden={tab==="Python research"}>
+    </div>
+    <Portfolio active={tab==="Portfolio"}/>
+    <div hidden={tab!=="Opportunity scanner"}>
+    <p>Scanner results are independent signals. Open Portfolio to replay a shared cash balance.</p>
     {error&&<p role="alert">{error}</p>}
     <article><div className="qd-controls">
       <label>Historical snapshot<select value={dataset} onChange={e=>{setBasket(null);setRange(null);setFeature("");setDataset(e.target.value)}}><option value="">Choose daily bars</option>{real.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>

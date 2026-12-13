@@ -178,6 +178,8 @@ app.include_router(upstox_router)
 app.include_router(market_router)
 from .discovery import router as discovery_router
 app.include_router(discovery_router)
+from .portfolio_replay import router as portfolio_router
+app.include_router(portfolio_router)
 
 
 @app.exception_handler(ValueError)

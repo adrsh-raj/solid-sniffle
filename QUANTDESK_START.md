@@ -141,3 +141,32 @@ The historical blotter replays recorded trades. The forward desk is separate and
 Select a verified NSE calendar, then rank after 16:00 IST with enough future sessions for the chosen horizon. The default calendar only covers 2026. Queue a simulated buy before the next session. Later upload fresh observed raw daily bars for the scheduled open and exit close, then reconcile. Reconciliation requires volume, availability and actual prices for all due orders. A missing verified cost leaves the observation recorded with net P&L blank. All orders are simulated and require manual data refresh. No broker order is submitted.
 
 Run the additional protocol tests with workstation/.venv/bin/python -m unittest workstation.tests.test_continuation -v. They use temporary fixtures and never start a sweep.
+
+## F10 Portfolio · shared paper account
+
+Use a completed assumed-current equity scan ID. Stop other catalog writers before loading data. The command checks the source revision, reuses the development calendar, lookback, horizon, fees and roster, and leaves the original signals and daily follower alone. It creates a separate strategy with its own quantities. It never selects winners from the original trial returns.
+
+```bash
+bash start-quantdesk.sh portfolio --list
+bash start-quantdesk.sh portfolio --source SCAN_ID --capital 1000000 --positions 10 --plan
+bash start-quantdesk.sh portfolio --source SCAN_ID --capital 1000000 --positions 10 --run
+bash start-quantdesk.sh portfolio --resume PORTFOLIO_ID --run
+bash start-quantdesk.sh portfolio --show PORTFOLIO_ID
+```
+
+Replace the uppercase IDs. Only --run simulates. Ctrl+C pauses at the last committed session. Each session, pending orders, open positions, rolling evidence and closed trades commit together in portfolio.sqlite. Changed data, release inputs or replay code require a new account. Reopen F10 → Portfolio to view NAV, drawdown, costs, reasons for waiting and the full JSON download. This account ends at the development cutoff. The separate scanner follower does not trade it.
+
+### Decision and accounting rules
+
+- Every H sessions, rank stocks with complete lookback windows by mean percentile of volatility-scaled momentum, low volatility and five-session reversal after subtracting estimated market beta times equal-weight market returns. Add eligible dated factors only with at least 80% coverage, enough names and variation. Unknown optional values receive neutral ranks. Known sectors get at most ceil(0.30 × slots) names.
+- Each order targets the minimum of 98% of NAV divided by slots, 0.5% of NAV divided by twice daily volatility times sqrt(H), and 0.1% of median daily traded value. Round down to whole shares. This volatility budget cannot bound realized losses.
+- Keep a parallel record of hypothetical basket gross returns even while waiting in cash. Require at least half the eligible stocks above their lookback prices and 30 prior non-overlapping valid baskets under the same breadth and factor set. Use at most 60. Exclude the basket maturing today until next rebalance. Skip baskets with no fills or missing exits. Partial fills contribute only filled exposure.
+- Enter only when mean gross return minus 1.645 × sample standard deviation / sqrt(n) exceeds the most expensive planned order's estimated round-trip cost rate plus 0.05 percentage points. This is a screening heuristic. Serial dependence and changing regimes can invalidate a nominal confidence interpretation.
+- Submit fixed quantities for the next open with a 1% upside price limit. Reject unaffordable orders. Daily volume is an ex-post feasibility veto, with no resizing. Daily bars cannot confirm auction liquidity. Charge each side including modeled slippage once. Sell at the Hth session close. Retry missing exits and block new exposure while unresolved. NAV uses cash plus marked holdings. Stale marks and open positions must be reviewed. Cash earns zero.
+- Treat all results as exploratory. Current fees are assumed throughout. Today's constituents can introduce survivorship bias. Adjusted prices may distort shares and costs. The account does not reconcile corporate actions independently.
+
+### Data coverage
+
+The plan reports source variant dependencies. A single portfolio does not rerun the combination grid. Daily factor records join by instrument and symbol at receipt time. Use --features /path/to/releases.csv for additional dated inputs with columns `symbol,available_at,source,sector,fundamental,macro`. Use unique symbol/release pairs, actual publication timestamps, consistent factor definitions and verifiable sources. Blanks retain prior observations. The last known value persists until superseded. Review stale releases. An absent sector or filing history cannot be inferred from today's metadata.
+
+Optional --scheduled-macro conditions evidence on the sign of the trailing 20-observation ICE US Dollar Index change when no stock-level macro factor is active. It uses the local reconstructed closing schedule, up to seven calendar days stale, evaluated by 16:00 IST. Historical fetches may contain revisions. This option cannot certify original vintages or unlock the scanner's missing company factors.

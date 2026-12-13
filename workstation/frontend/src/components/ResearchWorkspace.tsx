@@ -501,6 +501,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
             {/* 2. Company / Equity Catalog Resolution + Disambiguation + Price History + Latest Filing + Search Online */}
             {askResult.intent === "company_research" && (
               <div className="stack-sm" style={{ marginTop: 10 }} data-testid="company-research-view">
+                {askResult.issuer_ledger?.ownership&&<IssuerEvidence ledger={askResult.issuer_ledger}/>}
                 {askResult.nse_actions?.length>0&&<details className="panel-card">
                   <summary>NSE corporate actions · latest {askResult.nse_actions.length} by ex-date</summary>
                   <p>Symbol matches only. Check ISIN and announcement time before historical use.</p>
@@ -984,4 +985,26 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
       </div>
     </div>
   );
+}
+
+
+function IssuerEvidence({ledger}:{ledger:any}){
+  const {ownership,results,disclosures,latest}=ledger;
+  const now=ownership[0], quarter=results[0];
+  if(!now&&!quarter&&!latest.length)return null;
+  const cr=(n:number|null)=>n==null?"—":"₹"+fmtNum(n/1e7,2)+" cr";
+  return <section className="qd-story">
+    <h3>Exchange filings · what was reported</h3>
+    {now&&<><p>For the period ending <strong>{now.period}</strong>, promoters held {now.promoter_pct==null?"an undisclosed percentage":fmtNum(now.promoter_pct)+"%"} and public shareholders held {now.public_pct==null?"an undisclosed percentage":fmtNum(now.public_pct)+"%"}. {now.shares!=null&&<>The filing reported <strong>{fmtNum(now.shares,0)} shares</strong>.</>} <a href={now.url} target="_blank" rel="noreferrer">Ownership filing ↗</a></p>
+    <small>Public holding and the index investible weight factor are different measures.</small></>}
+    {quarter&&<><p>Latest parsed consolidated quarter ending <strong>{quarter.period}</strong> · Newer reports may exist.</p>
+      <div className="qd-stats"><div>Operating revenue<b>{cr(quarter.revenue_inr)}</b></div><div>Profit for the period<b>{cr(quarter.profit_inr)}</b></div><div>Basic EPS<b>{quarter.basic_eps_inr==null?"—":"₹"+fmtNum(quarter.basic_eps_inr)}</b></div></div></>}
+    {[[ownership,"Ownership history"],[results,"Quarterly results"],[disclosures,"Classified announcements"],[latest,"Latest announcements"]].map(([items,title])=>items.length>0&&<details key={title}>
+      <summary>{title} · latest {items.length}</summary>
+      {items.map((f:any)=><p key={f.record_id+f.available_at}><a href={f.url} target="_blank" rel="noreferrer">{f.period} · {f.label} ↗</a> · Published {f.available_at.slice(0,19).replace("T"," ")} IST
+        {f.kind==="shp"&&<> · Shares {fmtNum(f.shares,0)} · Promoter % {fmtNum(f.promoter_pct)} · Public % {fmtNum(f.public_pct)}</>}
+        {f.kind==="res"&&<> · Revenue {cr(f.revenue_inr)} · Profit {cr(f.profit_inr)} · EPS ₹ {fmtNum(f.basic_eps_inr)}</>}</p>)}
+    </details>)}
+    <small>Matched by reported symbol. An announcement alone does not confirm an ex-date. Missing figures are shown as dashes.</small>
+  </section>
 }

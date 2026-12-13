@@ -281,7 +281,9 @@ def main():
         if args.run:
             parser.error("Separate ingestion from execution")
         vintages.ingest(root, args.import_releases)
-    releases = vintages.load(root)
+    from .data_layer.issuer_ledger import quarterly
+
+    releases = quarterly(root, vintages.load(root))
     events = vintages.review_events(root)
     print("Dated release rows", len(releases), "review changes", len(events))
 
@@ -310,6 +312,7 @@ def main():
         raise ValueError("Calendar disagreement")
     h = hashlib.sha256(Path(__file__).read_bytes())
     h.update(Path(vintages.__file__).read_bytes())
+    h.update(Path(quarterly.__code__.co_filename).read_bytes())
     h.update(json.dumps(events).encode())
     for obj in (frame, roster, tri, releases):
         h.update(pd.util.hash_pandas_object(obj).values.tobytes())

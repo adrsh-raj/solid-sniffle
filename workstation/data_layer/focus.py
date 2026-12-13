@@ -432,6 +432,8 @@ def build(root, folder, eod=None):
    create table coverage as select series,unit,origin,min(day) as first_day,max(day) as last_day,count(*) as records from observations group by all;
    create table build_info as select current_timestamp as built;
    """)
+            from .issuer_ledger import fill_panel
+            fill_panel(root,db)
             if db.execute("select count(*) from panel").fetchone()[0] == 0:
                 raise ValueError("Empty membership history")
         os.replace(target, root / "focus.duckdb")
@@ -495,6 +497,8 @@ def snapshot(db, day, asset):
     )
     result["index"] = rows(db, "from idx where day=?", [day])
     result["members"] = rows(db, "from panel where day=? order by symbol", [day])
+    from .issuer_ledger import panel_evidence
+    result["ownership"]=panel_evidence(data.ROOT,day,result["members"])
     result["changes"] = rows(
         db,
         "from changes where effective_day=(select max(effective_day) from changes where effective_day<=?) order by action,symbol",

@@ -90,6 +90,10 @@ export function Focus({active,archiveRequest=0}:{active:boolean,archiveRequest?:
         {r.special_lines.length>0&&<><h3>Temporary demerger lines · inspect separately</h3><Grid rows={r.special_lines} columns={["entity","from_day","listing","until_exclusive","state"]}/>{r.special_lines.map((line:any)=><a key={line.entity} href={line.notice} target="_blank" rel="noreferrer">Exchange notice · {line.entity}</a>)}</>}
         <h3>{r.members.length} members · {r.members.filter((m:any)=>m.closing!=null).length} closes</h3>
         <Grid rows={r.members} columns={["symbol","isin","weight_pct","opening","closing","volume","deliv_per","ex_events","origin"]}/>
+        {r.ownership?.length>0&&<details className="qd-story"><summary>Ownership at 4 pm IST · {r.ownership.length} issuers</summary>
+          <p>Each row shows the most recent reporting period available by the selected session. Public holding can include strategic holdings. Index float weights require separate evidence. A dash means the figure could not be confirmed.</p>
+          <Grid rows={r.ownership} columns={["symbol","period","available_at","shares","promoter_pct","public_pct"]}/>
+        </details>}
         <p>Financial disclosures received by cutoff · {r.financials.length} matched issuers. Available statements are included in the JSON export.</p>
         <h3>Latest reconstructed change by selected date</h3>
         <Grid rows={r.changes} columns={["announcement_date","effective_day","action","symbol","evidence"]}/>

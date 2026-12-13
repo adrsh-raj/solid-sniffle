@@ -1143,6 +1143,7 @@ def build_company_ask_response(
     if resolution.get("spelling_suggestion"):
         headline="Possible spelling match · verify the symbol before using this evidence. "+headline
     from .nse_evidence import evidence
+    from .issuer_ledger import read as disclosures
     actions=evidence(resolved_root,queried_dt.date(),selected["symbol"]).get("actions",[]) if selected["segment"]=="NSE_EQ" else []
     if latest_filing and latest_filing.get("primary_filing"):
         pf = latest_filing["primary_filing"]
@@ -1163,6 +1164,7 @@ def build_company_ask_response(
         "database_summary": headline,
         "queried_at_ist": queried_at_ist,
         "nse_actions": actions,
+        "issuer_ledger": disclosures(resolved_root,selected["symbol"],queried_dt) if selected["segment"]=="NSE_EQ" else {},
         "selected_instrument": selected,
         "matches": resolution["matches"],
         "action_hint": resolution["action_hint"],

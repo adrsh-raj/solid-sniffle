@@ -284,7 +284,7 @@ def write_notes(question, outputs, flows, update=lambda *args: None, topic="over
             "Contrast company performance with market risk when present. Explain beta direction as y versus x. "
             "For financials focus, cover every observed year, skip empty years explicitly. For other focused sections interpret only the supplied statistics. "
             "Use exact supplied figures and dates. Revenue and profit in INR crore, EPS in INR, daily changes and risks in percent except named flows. "
-            "Never invent a cause, forecast, sentiment or target price. No commands to trade. Connect issuer, ISIN, dated exchange actions and fiscal results. Mention the source and effective date of material actions. Distinguish announcement time from ex-date. Flag missing timestamps and competing explanations. Cover relevant years in depth, without repeating fields.",
+            "Never invent a cause, forecast, sentiment or target price. No commands to trade. Connect issuer, ISIN, dated exchange actions and fiscal results. Mention the source and effective date of material actions. Distinguish announcement time from ex-date. Flag missing timestamps and competing explanations. Public ownership is not the official investible weight factor. Announcement categories are clues only. Never equate an announcement with an effective ex-date. Quarterly amounts in INR must be converted before comparing with crore. Cover relevant years in depth, without repeating fields.",
             body,
             on_progress=lambda n: update(
                 f"Qwen · writing {topic} · {n} chunks received"
@@ -325,7 +325,10 @@ def research(
             )
         from .nse_evidence import evidence
 
+        from .issuer_ledger import read as disclosures
+        ledger=disclosures(root,symbol,limit=2)
         links = {
+            "dated_disclosures": {k:[{field:v for field,v in row.items() if v is not None and field not in ("xml_sha256","record_id")} for row in rows] for k,rows in ledger.items() if k!="latest"},
             "isin": m["isin"],
             "issuer": m["company_name"],
             "nse_actions": evidence(

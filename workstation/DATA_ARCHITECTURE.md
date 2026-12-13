@@ -78,3 +78,33 @@ Only an explicit `bash start-quantdesk.sh v2 --run` starts the experimental simu
 ## Qwen evidence workflow
 
 Company lookup can suggest a spelling correction. Check the issuer and ISIN before attributing filings. The writer receives fiscal periods, Python results and selected exchange actions. Missing or inconsistent inputs must remain visible. The intended next layer is a dated entity graph linking issuers, instruments, filings, suppliers, sectors and events. Every edge should carry its source, validity dates and disclosure time. For a claim, retrieve matching records, calculate in bounded Python tools, cross-check independent evidence and return a linked explanation with contrary evidence. A full graph and independently verified claim tracing remain open.
+
+## Issuer evidence and missing prices · December 2026 update
+
+This audit supersedes the initial price coverage above. From 2014-01-02 to 2026-12-11 all 3,196 reconstructed sessions now display 50 closes. The repair ledger contributes 374 raw EQ prices across 252 exchange sessions. It records source ticker, session, ISIN where reported, exchange URL and file hash. Four lookups use old tickers with matching ISIN. Raw fills appear only in the display panel. The adjusted price matrix and its eligibility rules remain unchanged. Historical membership, delisting proceeds, adjusted returns and index weights require separate verification.
+
+### Reproduce and inspect
+
+Run from an initialized installation. The issuer store and raw downloads stay local. Source files and response availability can change.
+
+```bash
+bash start-quantdesk.sh issuers
+bash start-quantdesk.sh issuers --symbol INFY
+# Full refresh including reports, XBRL documents and missing raw prices
+bash start-quantdesk.sh issuers --sync
+# Reprocess cached responses
+bash start-quantdesk.sh issuers --offline
+```
+
+Full refresh queries current and historical roster symbols plus MARKSANS and UNITDSPR. Startup checks recent announcements, ownership reports and results on an initialized store over a four-day lookback with a limited document batch. Run full sync after a longer gap. An unavailable source does not erase older accepted filings. Empty and partial responses can leave coverage gaps.
+
+| Issuer ledger | Records | Interpretation |
+|---|---:|---|
+| Announcements | 127,124 | 84 symbols, Jan 2014 to Dec 2026. Categories derive from subject lines. A notice may be a clarification, cancellation or proposal. |
+| Ownership | 3,706 | 83 symbols. XBRL supplied 2,489 total share counts across 76 symbols. Public ownership is separate from index float factors. |
+| Results metadata | 9,040 | 82 symbols through Dec 2024. 1,605 basic EPS and 1,604 revenue observations were extracted from consolidated quarterly reports. |
+| Rejected inputs | 836 | Identity, time, revision or value checks failed. Retained in raw responses for review. |
+
+The key combines kind, symbol, source record ID and publication time. The later available exchange timestamp is used. Revisions are retained separately when the record ID or timestamp changes. The reported ISIN can refer to another share class. Symbol matches are research evidence and require identity reconciliation.
+
+Discovery shows the latest period available by 16:00 IST on the observation date. Research displays source links. Qwen receives a bounded subset. V2 reads parsed consolidated quarterly basic EPS with unambiguous timestamps. Imported EPS histories take precedence per issuer. S3 measures seasonal change in earnings. It does not measure analyst consensus surprise. At the 2024-09-30 cutoff, 32 symbols have 13 consecutive periods. Other eligibility checks still apply.

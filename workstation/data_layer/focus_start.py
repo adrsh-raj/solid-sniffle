@@ -166,6 +166,8 @@ def refresh(root):
             warnings.append(f"{label} · {type(exc).__name__}")
             print(warnings[-1], flush=True)
 
+    from .issuer_ledger import update_daily
+    step("NSE issuer disclosures",lambda:update_daily(root))
     print("[1/4] Checking saved datasets", flush=True)
     print(archive(root), "named copies verified", flush=True)
     if not (folder / "m.csv").exists():

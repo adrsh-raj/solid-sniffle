@@ -368,6 +368,41 @@ def read(root, symbol=None, at=None, limit=12):
         }
 
 
+def archive_response(folder, url, payload, received, kind):
+    """Preserve exact payload once and record each retrieval separately."""
+    store = folder / "bronze"
+    store.mkdir(exist_ok=True)
+    sha = digest(payload)
+    target = store / (sha + ".gz")
+    if not target.exists():
+        with tempfile.NamedTemporaryFile(dir=store, delete=False) as f:
+            f.write(gzip.compress(payload, compresslevel=2))
+        try:
+            os.link(f.name, target)
+        except FileExistsError:
+            pass
+        finally:
+            os.unlink(f.name)
+    with closing(sqlite3.connect(store / "manifest.sqlite", timeout=20)) as db, db:
+        db.execute(
+            "create table if not exists receipts(url,received,sha256,kind,primary key(url,received,sha256))"
+        )
+        db.execute(
+            "insert or ignore into receipts values(?,?,?,?)", (url, received, sha, kind)
+        )
+    return sha
+
+
+def preserve_cache(folder):
+    """Existing JSON is a normalized envelope, never relabel it as a raw reply."""
+    for p in folder.glob("*.json.gz"):
+        payload = gzip.decompress(p.read_bytes())
+        meta = json.loads(payload)
+        archive_response(
+            folder, meta["url"], payload, meta["received"], "legacy envelope"
+        )
+
+
 def sync(root, *, daily=False):
     """Fetch every listed issuer on request. Startup only refreshes recent disclosures."""
     from concurrent.futures import ThreadPoolExecutor
@@ -400,12 +435,14 @@ def sync(root, *, daily=False):
             rows = r.json()
             if not isinstance(rows, list) or not rows:
                 return False
+            received = datetime.now(UTC).isoformat()
+            raw_sha = archive_response(folder, url, r.content, received, "NSE JSON")
             if daily:
                 rows = [t for t in rows if t.get("symbol") in names]
             elif any(t.get("symbol") != s for t in rows):
                 return False
             body = json.dumps(
-                {"url": url, "received": datetime.now(UTC).isoformat(), "rows": rows}
+                {"url": url, "received": received, "raw_sha256": raw_sha, "rows": rows}
             ).encode()
             p = folder / f"{kind}-{s or 'recent'}.json.gz"
             if (
@@ -414,6 +451,18 @@ def sync(root, *, daily=False):
                 and len(rows) < len(json.loads(gzip.decompress(p.read_bytes()))["rows"])
             ):
                 return False
+            if p.exists():
+                previous = gzip.decompress(p.read_bytes())
+                old = json.loads(previous)
+                archive_response(
+                    folder,
+                    old["url"],
+                    previous,
+                    old["received"],
+                    "normalized envelope"
+                    if old.get("raw_sha256")
+                    else "legacy envelope",
+                )
             write(p, body)
             return True
         except (httpx.HTTPError, ValueError, OSError):
@@ -428,6 +477,9 @@ def sync(root, *, daily=False):
             r.raise_for_status()
             if len(r.content) > 5000000 or b"xbrl" not in r.content[:1000]:
                 return False
+            archive_response(
+                folder, u, r.content, datetime.now(UTC).isoformat(), "XBRL"
+            )
             write(p, r.content)
             return True
         except (httpx.HTTPError, OSError):
@@ -585,11 +637,26 @@ if __name__ == "__main__":
     parser.add_argument("--sync", action="store_true")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--symbol")
+    parser.add_argument("--preserve-cache", action="store_true")
+    parser.add_argument(
+        "--as-of",
+        type=date.fromisoformat,
+        help="Issuer disclosures available by 16:00 IST",
+    )
     args = parser.parse_args()
     root = Path(data.ROOT)
+    if args.as_of and not args.symbol:
+        parser.error("--as-of requires --symbol")
+    if args.preserve_cache:
+        preserve_cache(root / "issuer-source")
     if args.sync:
         sync(root)
     if args.sync or args.offline:
         build(root, online=args.sync)
         focus.build(root, root / "focus_sources")
-    print(json.dumps(read(root, args.symbol), indent=2, ensure_ascii=False))
+    cutoff = (
+        datetime.combine(args.as_of, datetime.min.time(), tzinfo=IST).replace(hour=16)
+        if args.as_of
+        else None
+    )
+    print(json.dumps(read(root, args.symbol, cutoff), indent=2, ensure_ascii=False))

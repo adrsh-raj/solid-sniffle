@@ -76,3 +76,24 @@ class IssuerLedgerTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release(root, "shp", "XYZ", {**base, "public_val": "120"}, "")
             self.assertEqual(classify("Interim Dividend"), "dividend")
+
+    def test_response_history(self):
+        import gzip
+
+        from workstation.data_layer.issuer_ledger import archive_response
+
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            for index, payload in enumerate([b"original", b"original", b"revision"]):
+                sha = archive_response(
+                    folder, "https://www.nseindia.com/", payload, str(index), "test"
+                )
+                self.assertEqual(
+                    gzip.decompress((folder / "bronze" / (sha + ".gz")).read_bytes()),
+                    payload,
+                )
+            self.assertEqual(len(list((folder / "bronze").glob("*.gz"))), 2)
+            with sqlite3.connect(folder / "bronze" / "manifest.sqlite") as db:
+                self.assertEqual(
+                    db.execute("select count(*) from receipts").fetchone()[0], 3
+                )

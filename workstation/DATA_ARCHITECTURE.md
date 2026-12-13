@@ -108,3 +108,11 @@ Full refresh queries current and historical roster symbols plus MARKSANS and UNI
 The key combines kind, symbol, source record ID and publication time. The later available exchange timestamp is used. Revisions are retained separately when the record ID or timestamp changes. The reported ISIN can refer to another share class. Symbol matches are research evidence and require identity reconciliation.
 
 Discovery shows the latest period available by 16:00 IST on the observation date. Research displays source links. Qwen receives a bounded subset. V2 reads parsed consolidated quarterly basic EPS with unambiguous timestamps. Imported EPS histories take precedence per issuer. S3 measures seasonal change in earnings. It does not measure analyst consensus surprise. At the 2024-09-30 cutoff, 32 symbols have 13 consecutive periods. Other eligibility checks still apply.
+
+### Source history and dated checks
+
+Use `bash start-quantdesk.sh issuers --symbol INFY --as-of 2023-06-30` to limit issuer results to disclosures available by 16:00 IST. This filters exchange availability, not the time a local copy was first acquired.
+
+The issuer downloader now archives fetched JSON payloads before local filtering and new XBRL documents by SHA-256 under issuer-source/bronze. The SQLite manifest retains URL, receipt time, digest and format. Existing cached JSON envelopes can be preserved with `bash start-quantdesk.sh issuers --preserve-cache`. These transformed files retain a legacy label. This archive is scoped to issuer downloads.
+
+Run `PYTHONPATH=.:src workstation/.venv/bin/python -m unittest workstation.tests.test_membership_history` to check reconstructed membership across the HDFC exit and 2024 replacements. These checks do not certify publication dates or historical index weights.

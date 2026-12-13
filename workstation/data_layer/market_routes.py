@@ -800,12 +800,13 @@ def market_research_explore_endpoint(req: AskQuantDeskRequest):
 
 @router.post("/market/research/find-evidence")
 def market_research_find_evidence_endpoint(req: FindEvidenceRequest):
-    return find_online_evidence(
+    from .intelligence import overview
+    return overview(find_online_evidence(
         req.query,
         direct_urls=req.direct_urls,
         use_tavily_if_configured=req.use_tavily_if_configured,
         root=data.ROOT,
-    )
+    ))
 
 
 @router.get("/market/research/tavily-status")
@@ -1008,7 +1009,9 @@ class FilingActionRequest(BaseModel):
 @router.post("/market/research/filing-action")
 def market_filing_action(req: FilingActionRequest):
     if req.action == "search":
-        return search_tavily_with_diagnostics(req.query, max_results=4)
+        from .intelligence import overview
+        report = overview(find_online_evidence(req.query, root=data.ROOT))
+        return {**report,"leads":report["sources"],"message":report["notice"]}
     try:
         return filing_summary(req.url)
     except (httpx.HTTPError, ValueError, subprocess.TimeoutExpired) as exc:

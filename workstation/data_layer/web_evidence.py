@@ -23,7 +23,7 @@ import httpx
 
 from .store import connect, get_root
 
-_MAX_DOWNLOAD_BYTES = 1_500_000
+_MAX_DOWNLOAD_BYTES = 12 * 1024 * 1024
 _INJECTION_PATTERNS = re.compile(
     r"(?:ignore\s+(?:all\s+)?previous\s+instructions|system\s+prompt|execute\s+(?:sql|shell|bash|python|tool)|"
     r"run\s+command|exfiltrate|reveal\s+api\s+key|print\s+env|TAVILY_API_KEY|UPSTOX_ACCESS_TOKEN)",
@@ -137,7 +137,7 @@ def _is_safe_public_url(url: str) -> tuple[bool, str | None]:
         p = urlparse(url.strip())
     except ValueError:
         return False, "Malformed URL"
-    if p.scheme.lower() not in ("http", "https") or not p.hostname:
+    if p.scheme.lower() not in ("http", "https") or not p.hostname or p.username or p.password:
         return False, "Only public http/https URLs are permitted"
     host = p.hostname.lower()
     if host in ("localhost", "127.0.0.1", "0.0.0.0", "::1") or host.endswith(".local"):
@@ -154,8 +154,7 @@ def _is_safe_public_url(url: str) -> tuple[bool, str | None]:
             if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
                 return False, f"Blocked non-public IP `{ip_str}`"
     except OSError:
-        # DNS may fail offline cleanly; let HTTP client surface availability error instead of crashing
-        pass
+        return False, "Cannot verify public host"
     return True, None
 
 
@@ -253,12 +252,13 @@ def _default_fetch_url(url: str, *, method: str = "GET", json_body: dict[str, An
     hdr = {"User-Agent": "QuantDesk-ResearchExplorer/2.0 (read-only)"}
     if headers:
         hdr.update(headers)
-    with httpx.Client(timeout=httpx.Timeout(12.0, connect=8.0), follow_redirects=True, headers=hdr) as client:
-        if method.upper() == "POST":
-            r = client.post(url, json=json_body)
-        else:
-            r = client.get(url)
-        content = r.content[: _MAX_DOWNLOAD_BYTES + 1]
+    with httpx.Client(timeout=httpx.Timeout(12.0, connect=8.0), follow_redirects=False, headers=hdr) as client:
+        with client.stream(method.upper(),url,json=json_body) as r:
+            body=bytearray()
+            for chunk in r.iter_bytes(65536):
+                body.extend(chunk)
+                if len(body)>_MAX_DOWNLOAD_BYTES:break
+            content=bytes(body)
         truncated = len(content) > _MAX_DOWNLOAD_BYTES
         if truncated:
             content = content[:_MAX_DOWNLOAD_BYTES]
@@ -312,13 +312,21 @@ def _inspect_downloaded_source(
     parsed_title = title_hint
 
     if ext == ".pdf" or raw_bytes[:4] == b"%PDF":
-        pages = extract_pdf_pages_pure_python(raw_bytes)
+        try:
+            from pypdf import PdfReader
+            pages = []
+            for n, page in enumerate(PdfReader(io.BytesIO(raw_bytes)).pages,1):
+                clean, flagged = sanitize_untrusted_text(page.extract_text() or "",max_len=8500)
+                pages.append({"text":clean,"page":n,"had_injection_directive":flagged})
+        except Exception:
+            pages = extract_pdf_pages_pure_python(raw_bytes)
         if pages:
             # Prefer substantive narrative/body page over tiny signature stamps or glyph tables
             best_page = max(
                 pages,
                 key=lambda p: (
                     0 if ("digitally signed by" in p["text"].lower() and len(p["text"]) < 180) else 1,
+                    len(set(query.lower().split()) & set(p["text"].lower().split())),
                     len(re.findall(r"\b[a-z]{3,}\b", p["text"])),
                     len(p["text"]),
                 ),
@@ -394,7 +402,8 @@ def _inspect_downloaded_source(
         if ex.title_chunks:
             parsed_title, _ = sanitize_untrusted_text(" ".join(ex.title_chunks), max_len=160)
         body_txt = " ".join(ex.text_chunks)
-        passage, had_inj2 = sanitize_untrusted_text(body_txt, max_len=1200)
+        from .intelligence import excerpts
+        passage, had_inj2 = sanitize_untrusted_text(excerpts(body_txt,query,5), max_len=4400)
         had_injection = had_inj2
         # Check meta publication dates or explicit HTML dates
         for md in ex.meta_dates:
@@ -683,6 +692,7 @@ def search_tavily_with_diagnostics(
     leads: list[dict[str, Any]] = []
     for res in (data.get("results") or [])[:max_results]:
         u = str(res.get("url") or "").strip()
+        if not u.lower().startswith(("https://","http://")):continue
         snip, _ = sanitize_untrusted_text(str(res.get("content") or ""), max_len=360)
         leads.append({
             "state": "found_on_web",
@@ -827,7 +837,7 @@ def find_online_evidence(
         paths_used.append("direct_official_archive")
 
     if use_tavily_if_configured and not direct_urls:
-        tav = search_tavily_with_diagnostics(clean_q, fetch_fn=fetcher, max_results=4)
+        tav = search_tavily_with_diagnostics(clean_q, fetch_fn=fetcher, max_results=8)
         request_trace.append({
             "step": "tavily_search",
             "status": tav["outcome"],
@@ -839,6 +849,12 @@ def find_online_evidence(
         if tav["outcome"] == "success":
             paths_used.insert(0, "tavily_discovery")
             web_leads = list(tav["leads"])
+            # Broaden corporate queries to exchange documents when ordinary
+            # discovery omits them. The additional request uses the same scrubber.
+            if re.search(r"revenue|profit|expansion|earnings|filing|results|annual report",clean_q,re.I) and not any(urlparse(x["url"]).hostname in ("nsearchives.nseindia.in","www.bseindia.com") for x in web_leads):
+                more=search_tavily_with_diagnostics(clean_q[:120]+" (site:nseindia.in OR site:bseindia.com) filetype:pdf",fetch_fn=fetcher,max_results=3)
+                request_trace.append({"step":"exchange_search","status":more["outcome"],"detail":more["message"]})
+                web_leads=list(more.get("leads",[]))+web_leads
             for lead in web_leads:
                 u = lead["url"]
                 if u and all(c["url"] != u for c in candidates):
@@ -886,7 +902,7 @@ def find_online_evidence(
 
     verified_items: list[dict[str, Any]] = []
     cached_hits = 0
-    for cand in candidates[:4]:
+    for cand in candidates[:10]:
         u = str(cand["url"])
         if fetch_fn is None:
             safe_ok, safe_err = _is_safe_public_url(u)
@@ -896,6 +912,7 @@ def find_online_evidence(
         try:
             resp = fetcher(u, method="GET")
             code = int(resp.get("status_code") or 0)
+            if resp.get("truncated"):raise ValueError("Source exceeds byte limit")
             if code != 200 or not resp.get("content"):
                 cached_fallback = lookup_cached_web_source(normalize_url(u), db=db, root=resolved_root)
                 if cached_fallback is not None:

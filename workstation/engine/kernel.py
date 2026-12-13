@@ -133,7 +133,14 @@ def execute_single_symbol(
             "(NEEDS DATA: fno_chain)"
         )
 
+    from .delivery import DatedDelivery
+    dated = cost_model == "india_delivery" and cost_mode == "VERIFIED_HISTORICAL"
+    if dated and (short_leg_policy != "LONG_ONLY" or multiplier != 1 or _is_intraday_frame(bars)):
+        raise ValueError("Verified delivery requires daily long-only cash equity")
     cost_engine = (
+        DatedDelivery(pd.to_datetime(bars["timestamp"]).dt.date, slippage_model=slippage_model,
+                      slippage_bps=slippage_bps,impact_bps=impact_bps,cost_stress=cost_stress)
+        if dated else
         cost_model
         if isinstance(cost_model, IndiaCostModel)
         else IndiaCostModel(

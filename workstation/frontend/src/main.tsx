@@ -1,3 +1,4 @@
+import {Discovery} from "./components/Discovery";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "zustand";
@@ -63,6 +64,7 @@ const TABS = [
   { id: "ic", key: "F7", label: "F7 IC Governance" },
   { id: "data", key: "F8", label: "F8 Data & Calendars" },
   { id: "research", key: "F9", label: "Research" },
+  { id: "discovery", key: "F10", label: "Discovery" },
 ] as const;
 
 type TabId = (typeof TABS)[number]["id"];
@@ -799,8 +801,8 @@ function TerminalApp() {
     [cmdText],
   );
   const indexScopeSelected = ["NIFTY_50", "NIFTY_100", "NIFTY_200", "NIFTY_500"].includes(scopeType);
-  const showSidebars = !maximizeCenter && (activeTab !== "research" || researchShowSidebars);
-  const showBottomConsole = activeTab !== "research" || researchShowBlotter;
+  const showSidebars = activeTab !== "discovery" && !maximizeCenter && (activeTab !== "research" || researchShowSidebars);
+  const showBottomConsole = activeTab !== "discovery" && (activeTab !== "research" || researchShowBlotter);
 
   return (
     <div className="terminal-root">
@@ -1415,6 +1417,7 @@ function TerminalApp() {
               <DataRegistryPanel activeDataset={activeDs} onError={setErrorMsg} />
             )}
 
+            {activeTab === "discovery" && <Discovery datasets={datasets} selected={datasetId}/>}
             {activeTab === "research" && (
               <ResearchWorkspace onError={setErrorMsg} />
             )}
@@ -1664,6 +1667,7 @@ function TerminalApp() {
                 </select>
               </label>
 
+              {costMode==="VERIFIED_HISTORICAL" && costModel==="india_delivery" && <small>Upstox standard delivery requires a dated tariff for every session. Check coverage under F10 before running.</small>}
               <div className="grid-2">
                 <label>
                   Slippage Model

@@ -66,6 +66,21 @@ export function provenanceBadge(it: any): { label: string; cls: string } {
   return { label: mode.toUpperCase() || "WEB SOURCE", cls: "badge-amber" };
 }
 
+export function Overview({report}:{report:any}) {
+  if(!report?.notice && !report?.overview) return null;
+  return <section className="qd-overview">
+    {report.overview && <h3>Research overview · Qwen</h3>}
+    {report.overview?.map((row:any,i:number)=><p key={i}>{row.claim} {row.sources.map((n:number)=>
+      <a key={n} href={report.sources[n-1].url} target="_blank" rel="noreferrer">[{n}] </a>)}</p>)}
+    {report.comparisons?.map((v:any,i:number)=><details key={i} open={v.conflict}>
+      <summary>FY ending {v.fy_end} · {v.scope} {v.metric} · {v.conflict?"Conflicting figures":"Matching figures"} · {v.preferred?"Preferred ₹"+v.preferred.crore+" crore":"Unresolved"}</summary>
+      {v.observations.map((x:any,j:number)=><p key={j}><a href={report.sources[x.source-1].url} target="_blank" rel="noreferrer">[{x.source}]</a> {x.excerpt}</p>)}
+    </details>)}
+    <small>{report.notice}</small>
+    <ol>{report.sources?.map((s:any,i:number)=><li key={i}><a href={s.url} target="_blank" rel="noreferrer">{s.title || s.domain}</a> · {s.authority} · {s.published_at || "Date unknown"} · {s.page_or_table_ref} {s.from_cache && " · cached"}</li>)}</ol>
+  </section>;
+}
+
 export function OnlineEvidencePanel({
   webRes,
   webLoading,
@@ -133,6 +148,7 @@ export function OnlineEvidencePanel({
 
       {webRes && (
         <div className="stack-xs" style={{ marginTop: 8 }} data-testid="online-evidence-results">
+          <Overview report={webRes}/>
           {webRes.tavily_outcome?.message && (
             <small className="mono" style={{ color: "#cbd5e1" }} data-testid="tavily-outcome-detail">
               Provider status: {webRes.tavily_outcome.message}

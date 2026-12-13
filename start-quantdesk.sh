@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+export QUANTDESK_DISABLE_CATCHUP="${QUANTDESK_DISABLE_CATCHUP:-1}"
+export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
+V=workstation/.venv
+if [[ ! -x "$V/bin/python" ]]; then
+  "${PYTHON:-python3.11}" -m venv "$V"
+fi
+if [[ ! -f "$V/.ready" || workstation/requirements.txt -nt "$V/.ready" ]] || ! "$V/bin/python" -c 'import pypdf' 2>/dev/null; then
+  "$V/bin/python" -m pip install -r workstation/requirements.txt
+  touch "$V/.ready"
+fi
+if [[ ! -f workstation/frontend/dist/index.html ]]; then
+  (cd workstation/frontend && npm ci --include=dev --no-audit --no-fund && npm run build)
+fi
+if [[ "${1:-}" == "scan" ]]; then
+  shift
+  exec "$V/bin/python" -m workstation.discovery "$@"
+fi
+exec "$V/bin/python" -m uvicorn workstation.api:app --host 127.0.0.1 --port "${PORT:-8767}"

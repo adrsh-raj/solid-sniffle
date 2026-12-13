@@ -25,6 +25,8 @@ const MAPPING_FIELDS = [
   "bid",
   "ask",
   "oi",
+  "available_at",
+  "instrument_id",
   "share_multiplier",
   "dividend",
 ];

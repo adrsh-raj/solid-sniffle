@@ -150,6 +150,7 @@ VERSION = hashlib.sha256(
             "engine/replay.py",
             "engine/basket.py",
             "engine/kernel.py",
+            "engine/delivery.py",
             "engine/costs.py",
             "engine/metrics.py",
             "engine/capacity.py",
@@ -175,6 +176,8 @@ async def lifespan(app):
 app = FastAPI(title="QuantDesk research workstation", version="0.2.0", lifespan=lifespan)
 app.include_router(upstox_router)
 app.include_router(market_router)
+from .discovery import router as discovery_router
+app.include_router(discovery_router)
 
 
 @app.exception_handler(ValueError)
@@ -608,6 +611,12 @@ def cost_models():
 
 @app.post("/api/cost-models/register")
 def register_cost_model(entry: FeeScheduleEntry):
+    if entry.verification_status == "VERIFIED" or entry.cost_mode == "VERIFIED_HISTORICAL":
+        raise ValueError("Manual tariffs cannot establish historical verification. Submit dated evidence for source review.")
+    if entry.schedule_id == "india_delivery":
+        raise ValueError("Use a separate ID for user-configured delivery charges.")
+    if set(entry.gst_taxable_components) - {"brokerage","exchange","sebi","dp"}:
+        raise ValueError("Unsupported GST component")
     with lock:
         return register_fee_schedule(entry.model_dump(), root=data.ROOT)
 
@@ -702,6 +711,9 @@ def _sanitize_json_numbers(value: Any) -> Any:
 
 def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -> dict[str, Any]:
     schedules = get_effective_schedules(data.ROOT)
+    if req.cost_model == "india_delivery" and req.cost_mode == "VERIFIED_HISTORICAL":
+        from .engine.delivery import schedules as dated_schedules, equity_snapshot
+        schedules[req.cost_model] = {**schedules[req.cost_model], "version": ",".join(s["version"] for s in dated_schedules())}
     if req.cost_model not in schedules:
         raise ValueError(f"Unknown cost schedule: {req.cost_model}")
     dumped = req.model_dump()
@@ -735,6 +747,8 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                 if not meta_row:
                     raise HTTPException(404, "Dataset absent")
                 meta = json.loads(meta_row[0])
+                if req.cost_model == "india_delivery" and req.cost_mode == "VERIFIED_HISTORICAL" and (not equity_snapshot(meta) or meta.get("synthetic")):
+                    raise ValueError("Verified delivery requires historical NSE equity")
                 cal_state = str((meta.get("quality") or {}).get("calendar_state") or "UNVERIFIED")
                 if req.require_verified_calendar and cal_state != "VERIFIED":
                     raise ValueError(
@@ -876,6 +890,12 @@ def _execute_run(req: RunRequest, cancel_event: threading.Event | None = None) -
                             )
                         result = aggregate(members, req.capital)
                         result["members"] = details
+                        if req.cost_model=="india_delivery" and req.cost_mode=="VERIFIED_HISTORICAL":
+                            result["cost_attribution"]={
+                                "schedule_version":config["costs"],
+                                "cost_mode":req.cost_mode,
+                                "promotable_as_verified_net":bool(members) and all(m.get("cost_attribution",{}).get("promotable_as_verified_net") for m in members)
+                            }
                         if req.include_analytics and result.get("ledger"):
                             all_fills = sorted(
                                 [f for m in members for f in (m.get("fills") or [])],

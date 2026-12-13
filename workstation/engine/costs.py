@@ -390,6 +390,8 @@ class IndiaCostModel:
 
     def check_date_applicability(self, trade_date: date | datetime | str | None) -> tuple[bool, str | None]:
         """Validate whether schedule is effective on trade_date without retroactive assumption."""
+        if trade_date is None and self.cost_mode == "VERIFIED_HISTORICAL" and self.schedule_name == "india_delivery":
+            raise ValueError("Verified delivery requires a trade date")
         if trade_date is None or self.schedule_name == "zero":
             return True, None
         t_day = trade_date.date() if isinstance(trade_date, datetime) else (
@@ -518,9 +520,13 @@ class IndiaCostModel:
             sebi = _q(notional * Decimal(str(s["sebi_bps"])) / Decimal(10000) * stress)
             stamp_bps = Decimal(str(s["stamp_buy_bps"])) if side == "BUY" else Decimal(0)
             stamp = _q(notional * stamp_bps / Decimal(10000) * stress)
-            taxable_base = brokerage + exchange + sebi
-            gst = _q(taxable_base * Decimal(str(s["gst_rate"])))
             dp = _q(Decimal(str(s["dp_sell_inr"])) * stress) if side == "SELL" else Decimal("0.00")
+            components = dict(brokerage=brokerage, exchange=exchange, sebi=sebi, dp=dp)
+            taxable_keys = set(s["gst_taxable_components"])
+            if taxable_keys - components.keys():
+                raise ValueError("Unsupported GST component")
+            taxable_base = sum((components[k] for k in taxable_keys), Decimal(0))
+            gst = _q(taxable_base * Decimal(str(s["gst_rate"])))
 
         statutory_exchange = stt + exchange + sebi + stamp + gst + dp
         fees_total = brokerage + statutory_exchange

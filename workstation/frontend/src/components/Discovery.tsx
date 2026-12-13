@@ -1,0 +1,169 @@
+import React, {useEffect,useState} from "react";
+import {api,fmtNum,downloadText} from "../api";
+import {Dataset} from "./DataFeeds";
+import {EChartBox} from "./EChartBox";
+
+const post=(path:string,body={})=>api("discovery/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+const split=(s:string)=>s.split(",").map(s=>s.trim()).filter(Boolean);
+function Grid({rows,columns,action}:{rows:any[],columns:string[],action?:(id:number)=>void}){
+  if(!rows.length)return <p>No eligible observations yet.</p>;
+  return <div className="qd-grid"><table><thead><tr>{columns.map(c=><th key={c}>{c.replaceAll("_"," ")}</th>)}{action&&<th>Paper</th>}</tr></thead>
+    <tbody>{rows.map((row,i)=><tr key={i}>{columns.map(c=><td key={c}>{typeof row[c]==="number"?["probability","mean_probability","hit_rate"].includes(c)?fmtNum(100*row[c])+"%":fmtNum(row[c],4):row[c]??"—"}</td>)}
+      {action&&<td><button disabled={!!row.tracked} onClick={()=>action(row.id)}>{row.tracked?"Tracked":"Paper ticket"}</button></td>}</tr>)}</tbody></table></div>
+}
+export function Report({report:r}:{report:any}){
+  const [point,setPoint]=useState<any>(null);
+  const seq=React.useRef(0);
+  const anchor=React.useRef<HTMLDivElement>(null);
+  async function select(kind:string,name:string,index=0,other=""){
+    const token=++seq.current;
+    setPoint({text:"Reading selected evidence…"});
+    anchor.current?.scrollIntoView({block:"nearest"});
+    try{
+      const out=await post("explain",{kind,name,other,index,report_id:r.report_id});
+      if(token===seq.current)setPoint(out);
+    }catch(e){if(token===seq.current)setPoint({text:String(e)})}
+  }
+  const {results,chart,notes}=r;
+  const names=Object.keys(chart);
+  const rel=results.regression.filter((v:any)=>v.r!=null);
+  const matrix=rel.flatMap((v:any)=>[[names.indexOf(v.x),names.indexOf(v.y),v.r],[names.indexOf(v.y),names.indexOf(v.x),v.r]]);
+  const axis={type:"category",data:names,axisLabel:{rotate:30}};
+  return <>
+    <div className="qd-head"><h3>Local evidence</h3><button onClick={()=>downloadText("research.json",JSON.stringify(r,null,2))}>Download report</button></div>
+    <p>Descriptive analysis of available observations. Daily changes in %, net flows in ₹ crore. Dates match by session label. Reporting delays and revisions may affect comparisons.</p>
+    {r.trace.map((t:any,i:number)=><p key={i}>{i+1} · {t.tool} — {t.purpose}</p>)}
+    <strong>{notes.status}</strong><p>{notes.comparison}</p>
+    <div ref={anchor} aria-live="polite"><small>Click a return, year, heatmap cell or graph edge for its explanation.</small>
+    {point&&<article><button onClick={()=>{++seq.current;setPoint(null)}}>Close</button><p>{point.text}</p>
+      {point.evidence&&<pre>{JSON.stringify(point.evidence,null,2)}</pre>}</article>}</div>
+    <Grid rows={Object.entries(r.coverage).map(([symbol,c]:any)=>({symbol,...c,sources:c.sources?.join(", ")}))} columns={["symbol","n","first","last","sources","basis","sector","industry"]}/>
+    {names.length>0 && <EChartBox onClickPoint={(i,p)=>select("observation",p.seriesName,i)} height={330} option={{tooltip:{trigger:"axis",renderMode:"richText"},legend:{textStyle:{color:"#abbecd"}},dataZoom:[{type:"slider"},{type:"inside"}],xAxis:{type:"time"},yAxis:[{type:"value",name:"%"},{type:"value",name:"₹ cr"}],series:names.map(name=>({name,type:"line",showSymbol:true,symbolSize:4,data:chart[name],yAxisIndex:r.flows.includes(name)?1:0}))}}/>}
+    {Object.entries(results.financials).map(([name,f]:any)=><article key={name}><h3>{name} · Consolidated financials</h3>
+      <small>₹ crore · EPS in ₹ · Growth and margin in % · {f.source || "No fundamentals synced"} {f.retrieved_at}</small>
+      {f.fiscal.some((v:any)=>v.revenue!=null||v.profit!=null)&&<EChartBox onClickPoint={i=>select("annual",name,i)} height={250} option={{tooltip:{trigger:"axis",renderMode:"richText"},legend:{textStyle:{color:"#b7cad7"}},xAxis:{type:"category",data:f.fiscal.map((v:any)=>v.FY)},yAxis:{type:"value",name:"₹ cr"},series:["revenue","profit"].map(k=>({name:k,type:"bar",data:f.fiscal.map((v:any)=>v[k])}))}}/>}
+      <Grid rows={f.fiscal} columns={["FY","quarters","revenue","revenue_growth_pct","profit","profit_growth_pct","eps","diluted_eps","margin_pct","basis","revenue_quarter_sum","profit_quarter_sum"]}/>
+      <small>Basis lists revenue then profit. Reported annual values take priority. A differing quarterly sum appears alongside.</small>
+      <details><summary>Quarterly disclosures and ratios</summary><pre>{JSON.stringify([f.quarterly_inr_crore,f.ratios],null,2)}</pre></details>
+      <p>{notes["financials / "+name]}</p><details open><summary>Year-by-year review</summary>{r.annual_review?.[name]?.map((line:string)=><p key={line}>{line}</p>)}</details></article>)}
+    <h3>Risk & relationships</h3>
+    <Grid rows={Object.entries(results.risk).map(([symbol,v]:any)=>({symbol,...v}))} columns={["symbol","observations","annualized_vol_pct_252","drawdown_pct","historical_VaR95_loss_pct"]}/>
+    <p>{notes["risk / risk"]}</p>
+    {rel.length>0&&<div className="qd-charts"><EChartBox onClickPoint={(_,p)=>select("relationship",names[p.value[0]],0,names[p.value[1]])} option={{grid:{left:120,bottom:85},xAxis:axis,yAxis:axis,tooltip:{renderMode:"richText"},visualMap:{min:-1,max:1,show:false,inRange:{color:["#d8855d","#243448","#24b6ab"]}},series:[{type:"heatmap",data:matrix,label:{show:true,formatter:(p:any)=>fmtNum(p.value[2])}}]}}/>
+      <EChartBox onClickPoint={(_,p)=>p.dataType==="edge"?select("relationship",p.data.source,0,p.data.target):select("instrument",p.name)} option={{tooltip:{renderMode:"richText"},series:[{type:"graph",layout:"circular",roam:true,symbolSize:18,label:{show:true,color:"#dfebf6",position:"bottom"},data:names.map(name=>({name})),links:rel.map((v:any)=>({source:v.x,target:v.y,value:v.r,lineStyle:{color:v.r<0?"#e78561":"#46dccc",width:1+5*Math.abs(v.r)}}))}]}}/></div>}
+    <Grid rows={results.regression} columns={["x","y","n","first","last","r","slope","intercept","p_value","beta_y_vs_x"]}/>
+    <p>Pairwise OLS, unadjusted p-values. Missing common observations excluded. Sector groups cover selected companies only.</p><p>{notes["regression / regression"]}</p>
+    {["trend","seasonality","regimes","sectors"].map(k=><article key={k}><h3>{k}</h3><p>{notes[k+" / "+k]}</p><pre>{JSON.stringify(results[k],null,2)}</pre></article>)}
+  </>
+}
+
+const cols=["day","engine","rank","symbol","sector","regime","score","expected","probability","samples","entry_day","entry","exit_day","exit","buy_cost","sell_cost","actual","error"];
+export function Discovery({datasets,selected}:{datasets:Dataset[],selected:string}){
+  const real=datasets.filter(d=>!d.synthetic);
+  const [dataset,setDataset]=useState(real.find(d=>d.id===selected)?.id||real[0]?.id||"");
+  const [windows,setWindows]=useState<any[]>([]);
+  const [forward,setForward]=useState(""),[calendar,setCalendar]=useState("NSE_EQUITY_2026_V1"),[working,setWorking]=useState(false);
+  const [ticket,setTicket]=useState<any>();
+  const [combinations,setCombinations]=useState("single"),[lookback,setLookback]=useState(20);
+  const [feature,setFeature]=useState("");
+  const [mode,setMode]=useState("verified");
+  const [universe,setUniverse]=useState("NIFTY200"),[engine,setEngine]=useState("All"),[start,setStart]=useState("");
+  const [horizon,setHorizon]=useState(5),[quantity,setQuantity]=useState(1),[slip,setSlip]=useState(5);
+  const [index,setIndex]=useState<any>(),[id,setId]=useState(""),[run,setRun]=useState<any>(),[offset,setOffset]=useState(0);
+  const [question,setQuestion]=useState(""),[symbols,setSymbols]=useState(""),[catalog,setCatalog]=useState("");
+  const [sync,setSync]=useState(false);
+  const [report,setReport]=useState<any>(),[busy,setBusy]=useState(false),[error,setError]=useState("");
+  const [tab,setTab]=useState("Opportunity scanner");
+  useEffect(()=>{setWindows([])},[dataset,start]);
+  const fail=(e:unknown)=>setError(String(e));
+  function refresh(){return api("discovery/runs").then(x=>{setIndex(x);return x})}
+  useEffect(()=>{refresh().then(x=>setId(x.runs[0]?.id||"")).catch(fail)},[]);
+  useEffect(()=>{if(!id)return;let live=true;let timer:number;
+    const poll=()=>api("discovery/runs/"+id+"?offset="+offset).then(r=>{if(live){setRun(r);if(r.state==="running") timer=window.setTimeout(poll,1500)}}).catch(fail);
+    poll();return ()=>{live=false;clearTimeout(timer)}
+  },[id,offset,run?.state]);
+  async function control(path:string,body={}){
+    if(working)return;setWorking(true);
+    setError("");
+    try{const result=await post("runs"+path,body);const key=result.id||id;await refresh();setOffset(0);setId(key);setRun(await api("discovery/runs/"+key))}catch(e){fail(e)}finally{setWorking(false)}
+  }
+  async function analyse(){
+    setError("");setBusy(true);setReport(null);
+    try{setReport(await post("research",{question,symbols:split(symbols),catalog:split(catalog),sync}))}catch(e){fail(e)}finally{setBusy(false)}
+  }
+  return <section className="qd-lab">
+    <div className="qd-head"><div><small>QUANTDESK / F10</small><h2>Discovery</h2></div><strong>Paper only</strong></div>
+    <div className="qd-controls">{["Opportunity scanner","Python research"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</div>
+    {error&&<p role="alert">{error}</p>}
+    {tab==="Python research"?<>
+      <article><div className="qd-controls"><label>NSE symbols<input value={symbols} placeholder="MARKSANS, CIPLA" onChange={e=>setSymbols(e.target.value)}/></label>
+        <label>Catalogue series IDs<input value={catalog} placeholder="GOLD_COMEX_USD, USDINR_FRED_H10" onChange={e=>setCatalog(e.target.value)}/></label></div>
+        <label><input type="checkbox" checked={sync} onChange={e=>setSync(e.target.checked)}/> Refresh selected company fundamentals from Upstox before analysis</label>
+        <p>Leave selections empty for Qwen to identify companies and series, or enter comma-separated IDs, e.g. GOLD_COMEX_USD, USDINR_FRED_H10, FII_CASH_DAILY_NSE, DII_CASH_DAILY_NSE or NIFTY50_INDEX.</p>
+        <textarea value={question} onChange={e=>setQuestion(e.target.value)} placeholder="Compare growth, drawdowns and relationship with currency changes…"/>
+        <button disabled={busy||!question.trim()} onClick={analyse}>{busy?"Reading evidence and running tools…":"Run Python research"}</button></article>
+      {report&&<Report key={report.report_id} report={report}/>}</>:<>
+    <article><div className="qd-controls">
+      <label>Historical snapshot<select value={dataset} onChange={e=>{setFeature("");setDataset(e.target.value)}}><option value="">Choose daily bars</option>{real.map(d=><option key={d.id} value={d.id}>{d.name}</option>)}</select></label>
+      <label>Trial type<select value={mode} onChange={e=>setMode(e.target.value)}><option value="verified">Verified net replay</option><option value="signals_only">Ranks only · no fills</option></select></label>
+      <label>Universe<select value={universe} onChange={e=>setUniverse(e.target.value)}><option value="NIFTY200">Nifty 200 · dated</option><option>Snapshot</option></select></label>
+      <label>Engine<select value={engine} onChange={e=>setEngine(e.target.value)}><option value="All">Multi-strategy</option>{index?.engines.map((v:string)=><option key={v}>{v}</option>)}</select></label>
+      <label>Combinations<select disabled={engine!=="All"} value={engine==="All"?combinations:"single"} onChange={e=>setCombinations(e.target.value)}>
+      <option value="single">Base engines</option><option value="equal">All equal-weight subsets</option><option value="weighted">Subsets + ordered 2:1 pairs</option></select></label>
+      <label>Lookback sessions<input type="number" min="6" max="252" value={lookback} onChange={e=>setLookback(+e.target.value)}/></label>
+      <label>First decision<input type="date" value={start} onChange={e=>setStart(e.target.value)}/></label>
+      <label>Hold sessions<input type="number" min="1" max="60" value={horizon} onChange={e=>setHorizon(+e.target.value)}/></label>
+      <label>Shares<input type="number" min="1" value={quantity} onChange={e=>setQuantity(+e.target.value)}/></label>
+      <label>Slippage bps / side<input type="number" min="0" max="100" value={slip} onChange={e=>setSlip(+e.target.value)}/></label>
+    </div>
+    <details><summary>Dated sector and factor inputs</summary><p>Attach an immutable CSV to this snapshot. Required headers are symbol, available_at, source, sector, fundamental, macro. Use actual release times and independently checked values. Blank factors remain unavailable.</p>
+      <input type="file" accept=".csv" disabled={!dataset} onChange={async e=>{const file=e.target.files?.[0];if(!file)return;const form=new FormData();form.append("file",file);try{const res=await api("discovery/features/"+encodeURIComponent(dataset),{method:"POST",body:form});setFeature(res.rows+" releases · "+res.revision);setError("")}catch(e){fail(e)}}}/><p>{feature}</p></details>
+    {mode==="signals_only"?<p>Signals only. No trading costs, P&amp;L, ML training, forecasts or fills.</p>:<p>Requires raw cash prices, dated costs and no unresolved actions. Multi-strategy enables local ML fitting once 30 matured labels exist.</p>}
+    <p>Locked holdout excluded. Each pick is an independent paper trial. Snapshot mode may contain survivorship bias. No broker orders.</p>
+    <details><summary>Verified delivery costs · Upstox standard</summary>
+    <button onClick={()=>api("discovery/cost-coverage?first="+(start||"2016-01-01")+"&last="+(real.find(d=>d.id===dataset)?.last?.slice(0,10)||new Date().toISOString().slice(0,10))).then(setWindows).catch(fail)}>Check date coverage without running</button>
+    {windows.length>0&&<Grid rows={windows} columns={["first","last","status","exchange_bps","evidence"]}/>}{index?.fees.map((f:any)=><p key={f.version}>{f.effective_from} → {f.effective_to} · {f.basis}</p>)}{index?.sources.map((s:string)=><p key={s}><a href={s} target="_blank" rel="noreferrer">{s}</a></p>)}</details>
+    {engine==="All"&&combinations!=="single"&&<p role="status">This starts a local sweep of {combinations==="equal"?255:311} variants per session. Unavailable inputs are skipped. Comparing many trials increases selection bias.</p>}
+    <button className="btn-primary" disabled={!dataset||!index||working||run?.state==="running"} onClick={()=>control("",{dataset,mode,universe,lookback,combinations:engine==="All"?combinations:"single",engines:engine==="All"?index.engines:[engine],start:start||null,horizon,quantity,slip_bps:slip})}>Scan &amp; rank opportunities</button></article>
+    <div className="qd-head"><h3>Trial history</h3><select value={id} onChange={e=>{setRun(null);setOffset(0);setId(e.target.value)}}>{index?.runs.map((r:any)=><option key={r.id} value={r.id}>{r.created} UTC · {r.id.slice(0,8)}</option>)}</select></div>
+    {run&&run.id===id?<><div className="qd-controls"><strong>{run.state} · {run.done} / {run.total} sessions</strong>
+      <progress max={run.total||1} value={run.done}/>{run.state!=="complete"&&<button onClick={()=>control("/"+id+(run.state==="running"?"/pause":"/resume"))}>{run.state==="running"?"Pause":"Resume"}</button>}
+      <button onClick={()=>downloadText("trial-page.json",JSON.stringify(run,null,2))}>Export this page</button></div>
+      <p role="status">{run.message}</p><details><summary>Configuration &amp; data revision</summary><pre>{JSON.stringify(run.config,null,2)}{"\n"}{run.revision}</pre></details>
+      {run.state==="complete"&&<article><h3>Forward paper desk</h3>
+        <p>Use a fresh, separate raw NSE daily snapshot after the original holdout. Upload timestamp, symbol, open, high, low, close, volume, available_at and source. Use a complete lookback window. This view never trains a model or sends broker orders. The active trial supplies settings.</p>
+        <div className="qd-controls">
+        <label>Dedicated forward CSV<input type="file" accept=".csv" onChange={async e=>{const file=e.target.files?.[0];if(!file)return;const form=new FormData();form.append("file",file);try{const out=await api("discovery/forward-data",{method:"POST",body:form});setForward(out.id);setError("")}catch(e){fail(e)}}}/></label>
+        <label>Snapshot ID<input value={forward} onChange={e=>setForward(e.target.value)}/></label>
+        <label>Calendar<input value={calendar} onChange={e=>setCalendar(e.target.value)}/></label>
+        <button disabled={!forward||working} onClick={()=>control("/"+id+"/forward",{dataset:forward,calendar})}>Rank latest session</button>
+        <button disabled={!forward||working} onClick={()=>control("/"+id+"/reconcile",{dataset:forward,calendar})}>Reconcile observed bars</button>
+        </div>
+        <p>Probability uses the trial’s prior same-engine, rank and regime sample. Missing evidence leaves the forecast blank. To simulate an entry, queue before the next session. Upload later observed bars for reconciliation.</p>
+        <Grid rows={run.forward||[]} columns={["day","symbol","sector","engine","votes","regime","probability","expected","samples","entry_day","exit_day","state","pnl_inr","actual","error"]}/>
+        {(run.forward||[]).map((v:any)=><details key={v.id}><summary>{v.day} · {v.symbol} · {v.engine} · {v.state}</summary>
+        {!v.submitted&&<button disabled={working} onClick={()=>control("/"+id+"/orders/"+v.id)}>Queue paper buy · {run.config.quantity} shares at next open</button>}
+        <pre>{JSON.stringify(v,null,2)}</pre></details>)}</article>}
+      <h3>Latest development session · {run.opportunities?.[0]?.day||"waiting"} · {run.variants} variants</h3>
+      <p>Historical picks only. Highest prior profit frequency per symbol, then expected return and rank. Votes count overlapping strategies, not independent confirmations. Dashes indicate insufficient data.</p>
+      <Grid rows={run.opportunities||[]} columns={["symbol","sector","engine","regime","rank","probability","expected","samples","votes"]}/>
+      <h3>Ranked signals · {run.config.mode==="verified"?"Verified net replay":"Ranks only · no fills"}</h3><p>Expected and actual net returns in %. Error = actual − expected in pp. Probability uses prior positive net outcomes. Forecasts require 30 matured, non-overlapping samples. Prices and costs in ₹.</p>
+      <Grid rows={run.signals} columns={cols} action={run.config.mode==="verified"?key=>setTicket(run.signals.find((v:any)=>v.id===key)):undefined}/>
+      <button disabled={!offset} onClick={()=>setOffset(offset-100)}>Newer</button><button disabled={run.signals.length<100} onClick={()=>setOffset(offset+100)}>Older</button>
+      {ticket?.run===id&&<article><h3>Paper replay · {ticket.symbol} · {ticket.day}</h3>
+        <p>{ticket.engine} · {run.config.quantity} shares · next open → session {run.config.horizon} close. The ticket tracks the recorded historical fill, including known outcomes. No live order.</p>
+        <button onClick={()=>{control("/"+id+"/paper/"+ticket.id);setTicket(null)}}>Add paper trade</button> <button onClick={()=>setTicket(null)}>Cancel</button></article>}
+      <h3>Paper replay blotter</h3><Grid rows={run.paper} columns={["state","invested","pnl_inr","cost_inr",...cols]}/>
+      {run.paper.map((v:any)=><details key={v.id}><summary>{v.symbol} · {v.day} · {v.engine} · cost breakdown</summary><pre>{JSON.stringify([JSON.parse(v.buy_detail),JSON.parse(v.sell_detail)],null,2)}</pre>
+      <button onClick={async()=>{try{await api("discovery/runs/"+id+"/paper/"+v.id,{method:"DELETE"});setRun(await api("discovery/runs/"+id+"?offset="+offset))}catch(e){fail(e)}}}>Remove from blotter</button></details>)}
+      <h3>Forecast accuracy · prior forecasts only</h3>
+      <p>Lower Brier score indicates smaller probability errors. MAE is the average absolute return error in percentage points. Decile 0 covers probabilities below 10%, decile 9 includes 100%.</p>
+      <Grid rows={run.calibration||[]} columns={["engine","forecasts","mean_probability","hit_rate","brier","mae_pp","net_pct"]}/>
+      <Grid rows={run.bins||[]} columns={["engine","bucket","n","probability","hit_rate"]}/>
+      <h3>Sector by regime · top 100 historical groups</h3><Grid rows={run.sectors||[]} columns={["sector","regime","engine","n","net_pct","hit_rate"]}/>
+      <h3>Prediction vs outcome · mean per forecast by signal year</h3><Grid rows={run.years} columns={["year","n","expected","actual","error","probability","hit_rate"]}/>
+      <h3>Conditions · top 100 by mean net return (%)</h3><Grid rows={run.groups} columns={["sector","symbol","engine","regime","n","net"]}/>
+    </>:<p>No trial selected. Review data and tariff coverage before starting a local run.</p>}
+    </>}
+  </section>
+}

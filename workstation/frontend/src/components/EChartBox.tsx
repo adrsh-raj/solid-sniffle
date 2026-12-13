@@ -12,7 +12,7 @@ export function EChartBox({
   height?: number;
   focusIndex?: number | null;
   title?: string;
-  onClickPoint?: (index: number) => void;
+  onClickPoint?: (index: number, detail: any) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const chartRef = useRef<echarts.ECharts | null>(null);
@@ -29,7 +29,7 @@ export function EChartBox({
     });
     if (onClickPoint) {
       inst.on("click", (params: any) => {
-        if (typeof params?.dataIndex === "number") onClickPoint(params.dataIndex);
+        if (typeof params?.dataIndex === "number") onClickPoint(params.dataIndex, params);
       });
     }
     const ro = new ResizeObserver(() => inst.resize());

@@ -1,3 +1,4 @@
+import {Report} from "./Discovery";
 import { EquityBrief } from "./EquityBrief";
 import { FilingFeed, PlotExplanation } from "./ResearchActions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -135,8 +136,6 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
     const reqId = ++askReqSeqRef.current;
     askExplainSeqRef.current += 1;
     filingSeqRef.current += 1;
-    onlineSeqRef.current += 1;
-    setStandaloneWebLoading(false);
     setAskError("");
     setAskExplain(null);
     setAskExplainLoading(false);
@@ -256,6 +255,15 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
     const targetSnapshot = askResult;
     setAskExplainLoading(true);
     try {
+      const symbols = targetSnapshot.intent==="equity_pair" ? Object.keys(targetSnapshot.result?.financials||{}) :
+        targetSnapshot.selected_instrument?.segment==="NSE_EQ" ? [targetSnapshot.selected_instrument.symbol] : [];
+      if(symbols.length){
+        const report=await api("discovery/research",{method:"POST",headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({question:targetSnapshot.question||askQuestion||symbols.join(" vs "),symbols})});
+        if(targetAskSeq===askReqSeqRef.current && explainId===askExplainSeqRef.current)
+          setAskExplain({report,bound_result_id:targetResultId});
+        return;
+      }
       const res = await api<any>("market/ask/explain", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -467,9 +475,12 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                   series: [{ type: "scatter", symbolSize: 5, data: plot.points.map((p: any) => ({name:p.date,value:[p.x,p.y]})) }]
                 }}/>
                 <p>{askResult.result.sources.join(" · ")} · Each point represents one matched return interval.</p>
+                <button disabled={askExplainLoading} onClick={explainAskResultWithQwen}>{askExplainLoading?"Running Python tools…":"Deep comparison with Qwen"}</button>
+                {askExplain?.bound_result_id===askResult.result_id && askExplain.error && <p role="alert">{askExplain.error}</p>}
                 <PlotExplanation key={askResult.result_id} id={askResult.result_id} target={target} brief/>
               </section>;
             })()}
+            {askResult.intent==="equity_pair" && askExplain?.report && askExplain.bound_result_id===askResult.result_id && <section className="qd-lab" style={{height:"auto"}}><Report key={askExplain.report.report_id} report={askExplain.report}/></section>}
             {/* 1. Multi-Series Research Explorer */}
             {askResult.intent === "research_explorer" && (
               <ResearchExplorerView
@@ -750,7 +761,8 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                   />
                 )}
 
-                {askExplain && askExplain.bound_result_id === askResult.result_id && (
+                {askExplain?.report && askExplain.bound_result_id===askResult.result_id && <section className="qd-lab" style={{height:"auto"}} data-testid="ask-qwen-box"><Report key={askExplain.report.report_id} report={askExplain.report}/></section>}
+                {askExplain && !askExplain.report && askExplain.bound_result_id === askResult.result_id && (
                   <div className="panel-card" data-testid="ask-qwen-box" style={{ background: "#070c11", padding: 8 }}>
                     <div className="row-between">
                       <small className="mono" style={{ color: "#94a3b8" }}>
@@ -763,7 +775,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                     <div className="mono" data-testid={askExplain.used_qwen && askExplain.text ? "ask-qwen-text" : "ask-fallback-summary"} style={{ marginTop: 6, color: "#e2e8f0", fontSize: 12 }}>
                       {askExplain.used_qwen && askExplain.text ? askExplain.text : (
                         <>
-                          <strong>{askExplain.fallback_label || "Database summary."}</strong> {askExplain.fallback_text}
+                          {askExplain.error && <p role="alert">{askExplain.error}</p>}<strong>{askExplain.fallback_label || "Database summary."}</strong> {askExplain.fallback_text}
                         </>
                       )}
                     </div>
@@ -833,7 +845,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                         : askResult.result?.single_observation_warning
                           ? `${askResult.result?.outcome_fraction} (${Number(askResult.result?.observed_decline_rate_pct).toFixed(2)}% · single observation)`
                           : askResult.result?.outcome_fraction
-                            ? `${askResult.result?.outcome_fraction} (${Number(askResult.result?.observed_decline_rate_pct).toFixed(2)}%) · matched ${askResult.result?.matched_selling_days}/${askResult.result?.total_selling_days} selling days`
+                            ? `${askResult.result?.outcome_fraction} (${Number(askResult.result?.observed_decline_rate_pct).toFixed(2)}% · matched ${askResult.result?.matched_selling_days}/${askResult.result?.total_selling_days} selling days)`
                             : `0 matched / ${askResult.result?.total_selling_days ?? 0} selling (${askResult.result?.total_eligible_cash_sessions ?? 0} eligible)`}
                     </b>
                   </div>

@@ -645,6 +645,7 @@ def sync_upstox_corporate_actions(
 def sync_upstox_fundamentals(
     *,
     isin: str,
+    require_statements: bool = False,
     root: Path | None = None,
     http_client: httpx.Client | None = None,
 ) -> dict[str, Any]:
@@ -658,6 +659,7 @@ def sync_upstox_fundamentals(
         raise ValueError(f"Invalid ISIN: {isin!r}")
     endpoints = {
         "key_ratios": f"/v2/fundamentals/{clean_isin}/key-ratios",
+        "annual_income": f"/v2/fundamentals/{clean_isin}/income-statement?type=consolidated&time_period=yearly&fs=true",
         "income_statement": f"/v2/fundamentals/{clean_isin}/income-statement?type=consolidated&time_period=quarterly&fs=true",
         "balance_sheet": f"/v2/fundamentals/{clean_isin}/balance-sheet?type=consolidated&time_period=yearly&fs=true",
         "cash_flow": f"/v2/fundamentals/{clean_isin}/cash-flow?type=consolidated&time_period=yearly&fs=true",
@@ -681,6 +683,20 @@ def sync_upstox_fundamentals(
             bundle["sections"][name] = json.loads(raw).get("data")
         else:
             bundle["sections"][name] = {"error_status": status}
+
+    if require_statements:
+        for key in ("annual_income", "income_statement"):
+            section=bundle["sections"].get(key)
+            if not isinstance(section,dict) or not section.get("income_statement"):
+                raise ValueError(f"Upstox {key} unavailable for {clean_isin}. Check token and permissions. Cached statements retained.")
+        with connect(root) as db:
+            old=db.execute("SELECT payload_json FROM reference_configs WHERE key=?",[f"fundamentals:{clean_isin}"]).fetchone()
+            if old:
+                for key,value in json.loads(old[0]).get("sections",{}).items():
+                    fresh=bundle["sections"].get(key)
+                    if fresh is None or (isinstance(fresh,dict) and fresh.get("error_status")):
+                        bundle["sections"][key]=value
+                        bundle.setdefault("retained_sections",[]).append(key)
 
     with connect(root) as db:
         db.execute(

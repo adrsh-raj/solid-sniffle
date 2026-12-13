@@ -548,7 +548,7 @@ class ResearchExplorerTests(unittest.TestCase):
                 _seed_macro_obs(db, series_id="USDINR", obs_date=d, value=84.1 + idx * 0.1, unit="INR per USD", currency="INR", source="FRED Federal Reserve Board H.10", source_id="fred_DEXINUS")
 
         # Offline mock Ollama endpoint (503 to verify timeout/offline tolerance)
-        with self._browser_page() as (page, port), mock.patch.dict(os.environ, {"QUANTDESK_OLLAMA_URL": "http://127.0.0.1:9", "TAVILY_API_KEY": ""}):
+        with self._browser_page() as (page, port), mock.patch.dict(os.environ, {"QUANTDESK_OLLAMA_URL": "http://127.0.0.1:9", "TAVILY_API_KEY": "", "HOME":str(self.root)}):
             page.goto(f"http://127.0.0.1:{port}/", wait_until="networkidle")
             # Backtest tab preserves visible sidebars and blotter drawer by default
             self.assertGreater(page.locator(".pane-left").count(), 0)
@@ -763,7 +763,7 @@ class ResearchExplorerTests(unittest.TestCase):
         ar_json = json.dumps({"data": [{"fromYr": "2025", "toYr": "2026", "submission_type": "Revised", "broadcast_dttm": "29-JUN-2026 21:11:20", "fileName": "https://nsearchives.nseindia.in/annual_reports/AR_MOTILAL.pdf", "attFileSize": "5 MB"}]}).encode()
 
         # 1) missing_key -> tavily_outcome == "missing_key", direct official archive filing still succeeds
-        with mock.patch.dict(os.environ, {}, clear=False):
+        with mock.patch.dict(os.environ, {"HOME":str(self.root)}, clear=False):
             os.environ.pop("TAVILY_API_KEY", None)
             self.assertFalse(web_evidence.get_tavily_status()["configured"])
 

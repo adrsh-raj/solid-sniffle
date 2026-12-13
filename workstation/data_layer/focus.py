@@ -284,7 +284,7 @@ def catalog(db, root):
     paths = [
         r[0]
         for r in db.execute(
-            """select distinct parquet_path from cat.market_bars_catalog where timeframe='1d' and (segment='NSE_EQ' or symbol='NIFTY50_IDX' or (segment='MCX_FO' and symbol like 'GOLD%'))"""
+            """select distinct parquet_path from cat.market_bars_catalog where timeframe='1d' and ((segment='NSE_EQ' and symbol in (select symbol from members union select symbol from eod)) or symbol='NIFTY50_IDX' or (segment='MCX_FO' and symbol like 'GOLD%'))"""
         ).fetchall()
     ]
     db.read_parquet(paths, union_by_name=True, hive_partitioning=False).create_view(
@@ -371,6 +371,20 @@ def build(root, folder, eod=None):
                 db.executemany("insert into eod values (?,?,?,?,?,?)", weights(eod))
             load_sources(db, folder)
             catalog(db, root)
+            extra_gold = folder / "gold_updates.csv"
+            if extra_gold.exists():
+                db.execute(
+                    "insert into sources values (?,?,?)",
+                    [
+                        extra_gold.name,
+                        "https://finance.yahoo.com/quote/GC%3DF/history/",
+                        hashlib.sha256(extra_gold.read_bytes()).hexdigest(),
+                    ],
+                )
+                db.execute(
+                    """insert into observations select 'GOLD',day::date,price,'USD per toz','gold_updates.csv',received::timestamptz from read_csv_auto(?) where price>0 and isfinite(price) and day not in (select day from observations where series='GOLD')""",
+                    [str(extra_gold)],
+                )
             supplement(db, folder)
             for f in sorted(folder.glob("index-????.csv")):
                 db.execute(
@@ -438,7 +452,7 @@ def snapshot(db, day, asset):
         "mode": "RESEARCH ONLY",
         "built": db.execute("select built from build_info").fetchone()[0],
     }
-    result["latest"] = db.execute("select max(day) from idx").fetchone()[0]
+    result["latest"] = default_day(db, asset)
     result["coverage"] = rows(
         db,
         """select * from coverage where series not like 'RAIN%' and series not like 'CROP/%'
@@ -508,6 +522,16 @@ def snapshot(db, day, asset):
     return result
 
 
+def default_day(db, asset):
+    if asset == "gold":
+        last = db.execute(
+            "select max(day) from observations where series='GOLD'"
+        ).fetchone()[0]
+        if last:
+            return last
+    return db.execute("select max(day) from idx").fetchone()[0]
+
+
 @router.get("")
 def view(day: date | None = None, asset: Literal["nifty50", "gold"] = "nifty50"):
     path = Path(data.ROOT) / "focus.duckdb"
@@ -516,9 +540,7 @@ def view(day: date | None = None, asset: Literal["nifty50", "gold"] = "nifty50")
     try:
         with closing(duckdb.connect(str(path), read_only=True)) as db:
             db.execute("set timezone='Asia/Kolkata'")
-            return snapshot(
-                db, day or db.execute("select max(day) from idx").fetchone()[0], asset
-            )
+            return snapshot(db, day or default_day(db, asset), asset)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
@@ -579,7 +601,7 @@ def main():
                     refresh(stage)
                 else:
                     shutil.copytree(folder, stage, dirs_exist_ok=True)
-                for name in EXTRAS:
+                for name in (*EXTRAS, "gold_updates.csv"):
                     if (folder / name).exists():
                         shutil.copy(folder / name, stage)
                 if args.supplement:
@@ -609,7 +631,7 @@ def main():
         parser.error("Run focus --sync")
     with closing(duckdb.connect(str(root / "focus.duckdb"), read_only=True)) as db:
         db.execute("set timezone='Asia/Kolkata'")
-        day = args.day or db.execute("select max(day) from idx").fetchone()[0]
+        day = args.day or default_day(db, args.asset)
         report = snapshot(db, day, args.asset)
         if args.export:
             with args.export.open("x") as f:

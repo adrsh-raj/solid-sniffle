@@ -1,4 +1,4 @@
-# QuantDesk • F9 research and F10 discovery
+# QuantDesk • Nifty 50 and Gold
 
 Linux, Python 3.11 with venv. Run from the existing solid-sniffle directory. A checkout needs Node.js and npm for the initial UI build.
 
@@ -6,7 +6,11 @@ Linux, Python 3.11 with venv. Run from the existing solid-sniffle directory. A c
 bash start-quantdesk.sh
 ```
 
-Open http://127.0.0.1:8767. Initial setup needs internet for Python dependencies. The launcher rebuilds missing or outdated UI assets. The launcher disables automatic data catch-up by default. It starts no trial. OpenAPI is at /docs. Use a separate port with PORT=8768 if needed.
+Default launch uses the existing workstation market catalog. It verifies named copies of saved Parquet datasets under private-data/workstation/archive/saved-datasets and keeps original paths intact. The inventory identifies each copy by name, original file and SHA-256. This local archive shares the same disk. It does not back up the full market catalog.
+
+The launcher updates the Nifty roster, checks daily Upstox bars for the index and 50 members, fetches COMEX gold, US real yield, VIX and Brent, then rebuilds focus.duckdb before serving http://127.0.0.1:8767. Historical percentages are fetched if absent. Check dates and partial-update warnings on the dashboard. In case of a provider failure cached inputs are retained. A failed rebuild keeps the previous database. Other factors follow their separate update schedules. No strategy trials run.
+
+Use QUANTDESK_OPEN_BROWSER=0 to suppress browser opening, or PORT=8768 to change ports. The default server exposes only the focused dashboard and its read APIs. To access the original research terminal, data feeds and /docs explicitly, use `bash start-quantdesk.sh --full`. This alternate mode skips the foreground refresh. The following legacy terminal instructions refer to that mode.
 
 The ZIP contains code and built UI. It excludes private datasets, credentials, model weights, replays and the virtual environment. From an existing checkout, use its original directory for snapshots with relative paths. In a fresh directory, import real data or configure QUANTDESK_HOME to reference a compatible catalog with resolvable paths. Back up that catalog before opening it with new code. Avoid concurrent DuckDB writers from separate processes.
 

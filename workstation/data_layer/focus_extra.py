@@ -141,9 +141,12 @@ def supplement(db, folder):
         db.append("anchor_members", roster)
     for name in ("oni.txt", "iod.txt"):
         if (folder / name).exists():
-            db.executemany(
-                "insert into observations values (?,?,?,?,?,?)",
-                list(climate(folder / name)),
+            db.append(
+                "observations",
+                pd.DataFrame(
+                    list(climate(folder / name)),
+                    columns=["series", "day", "val", "unit", "origin", "available_at"],
+                ),
             )
     if (folder / "real.csv").exists():
         db.execute(

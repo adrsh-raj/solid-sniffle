@@ -12,7 +12,7 @@ function Grid({rows,columns,action}:{rows:any[],columns:string[],action?:(id:num
     <tbody>{rows.map((row,i)=><tr key={i}>{columns.map(c=><td key={c}>{typeof row[c]==="number"?["probability","mean_probability","hit_rate"].includes(c)?fmtNum(100*row[c])+"%":fmtNum(row[c],4):row[c]??"—"}</td>)}
       {action&&<td><button disabled={!!row.tracked} onClick={()=>action(row.id)}>{row.tracked?"Tracked":"Paper ticket"}</button></td>}</tr>)}</tbody></table></div>
 }
-function Focus({active}:{active:boolean}){
+export function Focus({active}:{active:boolean}){
   const [asset,choose]=useState("nifty50"),[day,setDay]=useState(""),[q,search]=useState("");
   const [snapshot,report]=useState<any>(null),[err,fail]=useState(""),[loading,busy]=useState(false);
   const [revision,refresh]=useState(0);
@@ -32,7 +32,7 @@ function Focus({active}:{active:boolean}){
     <div className="qd-controls">
       <label>Universe<select value={asset} onChange={e=>choose(e.target.value)}><option value="nifty50">Nifty 50 + members</option><option value="gold">Gold</option></select></label>
       <label>Observation date<input type="date" value={day} onChange={e=>setDay(e.target.value)}/></label>
-      <button onClick={()=>{setDay("");refresh(n=>n+1)}}>Latest index session</button>
+      <button onClick={()=>{setDay("");refresh(n=>n+1)}}>Latest session</button>
       {r&&<button onClick={()=>downloadText(asset+"-"+r.date+".json",JSON.stringify(r,null,2))}>Export snapshot</button>}
     </div>
     {loading&&<Activity label="Checking dated records"/>}{err&&<p role="alert">{err}</p>}

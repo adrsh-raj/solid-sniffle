@@ -761,6 +761,7 @@ def sync_upstox_per_instrument_incremental(
     target_end: str | None = None,
     overlap_days: int = 2,
     force_refresh: bool = False,
+    startup: bool = False,
     root: Path | None = None,
 ) -> dict[str, Any]:
     """Incrementally sync Upstox bars per (instrument_id, timeframe) using each pair's own last observation."""
@@ -844,8 +845,12 @@ def sync_upstox_per_instrument_incremental(
     inst_results: list[dict[str, Any]] = []
     auth_error_msg = ""
 
-    with httpx.Client(timeout=25.0) as client:
+    with httpx.Client(timeout=7.0 if startup else 25.0) as client:
         for tgt in targets:
+            if startup:
+                print(f"[{len(inst_results)+1}/{len(targets)}] {tgt['symbol']}", flush=True)
+                if failed_cnt >= 2 and all(r["status"] == "FAILED" for r in inst_results[-2:]):
+                    raise RuntimeError("Upstox unavailable after consecutive errors")
             iid = str(tgt["instrument_id"])
             sym = str(tgt["symbol"])
             tf = str(tgt.get("timeframe") or "1d")

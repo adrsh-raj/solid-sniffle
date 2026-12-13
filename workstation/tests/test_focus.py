@@ -130,3 +130,56 @@ class FocusTests(unittest.TestCase):
             db.execute("update panel set ex_events=1 where day='2020-02-04'")
             drift(db, rows, date(2020, 2, 5), focus.extra_lines)
             self.assertNotIn("estimated_pct", rows[0])
+
+    def test_dataset_archive_leaves_original_intact(self):
+        from workstation.data_layer.focus_start import archive
+
+        root = self.file.parent
+        with duckdb.connect(str(root / "catalog.duckdb")) as db:
+            db.execute(
+                """create table datasets as select 'abc' as id,'{"name":"Nifty / Saved"}' as meta"""
+            )
+        source = root / "abc.parquet"
+        source.write_bytes(b"fixture")
+        for _ in range(2):
+            self.assertEqual(archive(root), 1)
+        copies = list(
+            (root / "archive" / "saved-datasets").glob("nifty-saved*.parquet")
+        )
+        self.assertEqual(len(copies), 1)
+        self.assertEqual(copies[0].read_bytes(), source.read_bytes())
+
+    def test_gold_refresh_keeps_first_observation(self):
+        import httpx
+
+        from workstation.data_layer.focus_start import gold
+
+        def feed(request):
+            return httpx.Response(
+                200,
+                json={
+                    "chart": {
+                        "result": [
+                            {
+                                "meta": {"symbol": "GC=F", "currency": "USD"},
+                                "timestamp": [1686175200, 4102444800],
+                                "indicators": {"quote": [{"close": [100, 200]}]},
+                            }
+                        ]
+                    }
+                },
+            )
+
+        with httpx.Client(transport=httpx.MockTransport(feed)) as client:
+            gold(client, self.file.parent)
+            gold(client, self.file.parent)
+        with (self.file.parent / "gold_updates.csv").open() as f:
+            values = list(csv.DictReader(f))
+        self.assertEqual([row["price"] for row in values], ["100"])
+
+    def test_gold_uses_own_latest_session(self):
+        with duckdb.connect() as db:
+            db.execute("""create table observations as select 'GOLD' series,date '2020-01-03' as day;
+            create table idx as select date '2020-01-02' as day""")
+            self.assertEqual(focus.default_day(db, "gold"), date(2020, 1, 3))
+            self.assertEqual(focus.default_day(db, "nifty50"), date(2020, 1, 2))

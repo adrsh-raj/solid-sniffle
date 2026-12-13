@@ -36,4 +36,8 @@ if [[ "${1:-}" == "scan" ]]; then
   shift
   exec "$V/bin/python" -m workstation.discovery "$@"
 fi
+if [[ $# -eq 0 ]]; then
+  exec "$V/bin/python" -u -m workstation.data_layer.focus_start
+fi
+[[ "$1" == "--full" ]] || { echo 'Use focus, scan, portfolio, daily or --full' >&2; exit 2; }
 exec "$V/bin/python" -m uvicorn workstation.api:app --host 127.0.0.1 --port "${PORT:-8767}"

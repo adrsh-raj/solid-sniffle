@@ -254,3 +254,96 @@ class Continuation(unittest.TestCase):
             d.session_window(
                 {"verification_status": "UNVERIFIED"}, pd.Timestamp("2026-12-09"), 1
             )
+
+    def test_exploratory_scan_keeps_calendar_and_quarantines_bad_volume(self):
+        meta = {
+            "frequency": "1d",
+            "kind": "historical",
+            "segment": "NSE_EQ",
+            "adjustment": "raw",
+        }
+        with data.database() as db:
+            db.execute("INSERT INTO datasets VALUES (?,?)", ["case", json.dumps(meta)])
+        dates = pd.bdate_range("2021-01-01", periods=12, tz="Asia/Kolkata")
+        bars = pd.DataFrame(
+            [
+                {
+                    "timestamp": dt,
+                    "available_at": dt + pd.Timedelta(hours=16),
+                    "symbol": sym,
+                    "open": 20,
+                    "close": 20 + i,
+                    "volume": 0 if sym == "BAD" and i == 4 else 100,
+                }
+                for i, dt in enumerate(dates)
+                for sym in ["BAD", "GOOD", "IPO"]
+                if sym != "IPO" or i > 4
+            ]
+        )
+        cfg = d.Scan(
+            dataset="case",
+            lookback=6,
+            mode="signals_only",
+            universe="Snapshot",
+            engines=["Momentum"],
+        )
+        with patch.object(data, "load_bars_as_of", return_value=bars):
+            window = d.decision_window("case", 6)
+            days, start, close, *_ = d.inputs(cfg)
+            self.assertEqual(window["last"], days[-1])
+            self.assertEqual(window["first"], days[start])
+            self.assertTrue(pd.isna(close.iloc[4]["BAD"]))
+            self.assertEqual(close.attrs["excluded"], 1)
+            with self.assertRaisesRegex(ValueError, "Holdout starts"):
+                d.inputs(cfg.model_copy(update={"start": dates[-1].date()}))
+            with self.assertRaisesRegex(ValueError, "invalid price or volume"):
+                d.inputs(cfg.model_copy(update={"mode": "verified"}))
+            with self.assertRaisesRegex(ValueError, "membership"):
+                d.inputs(cfg.model_copy(update={"universe": "NIFTY200"}))
+            with patch.object(d, "launch", side_effect=lambda rid: rid):
+                rid = d.start_run(cfg)
+            with d.ledger() as db:
+                db.execute("UPDATE scans SET state='running' WHERE id=?", [rid])
+            d.worker(rid)
+            out = d.status(rid)
+            self.assertEqual(out["state"], "complete", out["message"])
+            self.assertEqual({r["symbol"] for r in out["signals"]}, {"GOOD"})
+            self.assertTrue(out["opportunities"])
+            self.assertTrue(all(r["entry"] is None for r in out["signals"]))
+
+    def test_python_only_progress_and_saved_report_integrity(self):
+        key = "a" * 32
+
+        def load(*args, **kwargs):
+            self.assertIn("Loading series", d.progress(key)["stage"])
+            return {
+                "observations": [
+                    {"date": f"2021-02-0{i}", "return_pct": i} for i in range(1, 5)
+                ]
+            }
+
+        with (
+            patch(
+                "workstation.data_layer.quant_tools.load_series_observations",
+                side_effect=load,
+            ),
+            patch("workstation.data_layer.quant_tools.explain_evidence") as qwen,
+        ):
+            result = d.ask(
+                d.Question(
+                    question="risk",
+                    catalog=["NIFTY50_INDEX"],
+                    quick=True,
+                    progress_id=key,
+                )
+            )
+            qwen.assert_not_called()
+        self.assertEqual(d.progress(key), {})
+        rid = d.reports()[0]["id"]
+        self.assertEqual(d.reopen(rid), result)
+        (self.root / "analysis_reports" / (rid + ".json")).write_text("{}")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            d.reopen(rid)
+        with self.assertRaises(ValueError):
+            d.ask(d.Question(question="risk", quick=True, progress_id=key))
+        self.assertEqual(d.progress(key), {})

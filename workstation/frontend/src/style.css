@@ -576,3 +576,24 @@ button[aria-busy="true"]::before {
 .qd-grid :is(td,th){padding:8px;border-bottom:1px solid #203444}
 .qd-grid th{background:#142737;color:#9fbdce;position:sticky;top:0}
 .qd-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr))}
+
+.qd-activity[role=status]{display:grid;grid-template-columns:18px 1fr auto;align-items:center;gap:10px;background:#0b222e;border:1px solid #215062;border-radius:8px;color:#cde4f4;padding:12px 16px;margin:10px 0;font:13px system-ui}
+.qd-activity span{width:16px;height:16px;border-radius:50%;border:2px solid #285161;border-top-color:#55eed8;animation:qd-turn .8s linear infinite}
+.qd-activity small{font:12px monospace;color:#8cddd5}
+.qd-activity progress{width:100%;height:8px;grid-column:1/-1;accent-color:#3cd6bd;border:0}
+@keyframes qd-turn{to{transform:rotate(360deg)}}
+.qd-reading,.qd-overview{font:15px/1.7 system-ui,sans-serif;color:#c2d4e4;letter-spacing:normal;white-space:normal;max-width:90ch;overflow-wrap:anywhere;margin:14px 0;padding:18px 22px;background:linear-gradient(112deg,#102733,#0c1927 70%);border:1px solid #234155;border-left:3px solid #36cfb8;border-radius:9px}
+.qd-reading header,.qd-reading h4{font:650 13px system-ui;letter-spacing:.05em;color:#64e2ce;margin:0 0 12px}
+.qd-reading p,.qd-lab .qd-reading p{margin:8px 0;white-space:normal}
+.qd-reading p:first-of-type,.qd-overview>p:first-of-type{color:#f1f7fd;font-weight:500}
+.qd-reading strong,.qd-overview strong{color:#7ce9db;font-weight:650}
+.qd-bullet{padding-left:17px;position:relative;margin:6px 0}
+.qd-bullet:before{content:"";position:absolute;left:0;top:.7em;width:5px;height:5px;border-radius:50%;background:#60dec7}
+.qd-overview>p a{background:#193847;padding:2px 6px;border-radius:5px;text-decoration:none;font-size:12px}
+.qd-lab [role=alert]{padding:10px 14px;border-left:3px solid #efb360;background:#271f16}
+.qd-lab .qd-controls label{min-width:min(170px,100%);grid-template-columns:minmax(0,1fr)}
+.qd-lab .qd-controls :is(input,select){width:100%}
+.qd-lab .qd-controls select{max-width:100%}
+.qd-lab .qd-head select{max-width:100%}
+.qd-lab .qd-controls>select{width:auto}
+.qd-lab .qd-controls label:first-child{min-width:min(290px,100%)}

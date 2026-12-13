@@ -11,9 +11,15 @@ if [[ ! -f "$V/.ready" || workstation/requirements.txt -nt "$V/.ready" ]] || ! "
   "$V/bin/python" -m pip install -r workstation/requirements.txt
   touch "$V/.ready"
 fi
-if [[ ! -f workstation/frontend/dist/index.html ]]; then
-  (cd workstation/frontend && npm ci --include=dev --no-audit --no-fund && npm run build)
-fi
+(
+  cd workstation/frontend
+  if [[ ! -f dist/index.html ]] || [[ -n "$(find src index.html package*.json postcss.config.cjs tailwind.config.cjs tsconfig.json -newer dist/index.html -print -quit)" ]]; then
+    if [[ ! -x node_modules/.bin/vite || package-lock.json -nt node_modules/.package-lock.json ]]; then
+      npm ci --include=dev --no-audit --no-fund
+    fi
+    npm run build
+  fi
+)
 if [[ "${1:-}" == "scan" ]]; then
   shift
   exec "$V/bin/python" -m workstation.discovery "$@"

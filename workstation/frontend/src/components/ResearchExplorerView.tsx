@@ -1,3 +1,4 @@
+import {Reading} from "./ResearchDisplay";
 import { PlotExplanation } from "./ResearchActions";
 import React, { useEffect, useMemo, useState } from "react";
 import { api, downloadText, exportRowsCsv, fmtNum } from "../api";
@@ -434,7 +435,7 @@ export function ResearchExplorerView({
             </small>
           )}
           <div className="mono" data-testid={askExplain.used_qwen && askExplain.text ? "ask-qwen-text" : "ask-fallback-summary"} style={{ marginTop: 4, color: "#e2e8f0", fontSize: 12 }}>
-            {askExplain.used_qwen && askExplain.text ? askExplain.text : (
+            {askExplain.used_qwen && askExplain.text ? <Reading text={askExplain.text}/> : (
               <>
                 <strong>{askExplain.fallback_label || "Database summary."}</strong> {askExplain.fallback_text}
               </>

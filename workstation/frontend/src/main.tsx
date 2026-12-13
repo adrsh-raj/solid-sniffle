@@ -136,6 +136,10 @@ function TerminalApp() {
 
   // Navigation, Layout, Command Bar & Async Console state
   const [activeTab, setActiveTab] = useState<TabId>("backtest");
+  const [visited, setVisited] = useState<Partial<Record<TabId,boolean>>>({});
+  useEffect(()=>{
+    if(activeTab==="research"||activeTab==="discovery")setVisited(prev=>({...prev,[activeTab]:true}));
+  },[activeTab]);
   const [chartView, setChartView] = useState<"Equity" | "Drawdown" | "Price">("Equity");
   const [eqLogScale, setEqLogScale] = useState(false);
   const [focusBar, setFocusBar] = useState<number | null>(null);
@@ -1417,10 +1421,12 @@ function TerminalApp() {
               <DataRegistryPanel activeDataset={activeDs} onError={setErrorMsg} />
             )}
 
-            {activeTab === "discovery" && <Discovery datasets={datasets} selected={datasetId}/>}
-            {activeTab === "research" && (
+            {(visited.discovery || activeTab==="discovery") && <div hidden={activeTab!=="discovery"} style={{height:"100%"}}>
+              <Discovery datasets={datasets} selected={datasetId}/>
+            </div>}
+            {(visited.research || activeTab==="research") && <div hidden={activeTab!=="research"} style={{height:"100%",overflow:"auto"}}>
               <ResearchWorkspace onError={setErrorMsg} />
-            )}
+            </div>}
           </div>
 
           {showBottomConsole ? (

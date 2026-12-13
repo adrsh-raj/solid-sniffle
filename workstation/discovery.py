@@ -65,14 +65,73 @@ class Scan(BaseModel):
 
 
 class Question(BaseModel):
+    quick: bool = False
+    progress_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     sync: bool = False
     question: str = Field(min_length=1, max_length=1500)
     symbols: list[str] = Field(default_factory=list, max_length=12)
     catalog: list[str] = Field(default_factory=list, max_length=8)
 
 
+PROGRESS = {}
+
+
+@router.get("/research/progress/{key}")
+def progress(key: str):
+    with LOCK:
+        return PROGRESS.get(key, {})
+
+
+@router.get("/reports")
+def reports():
+    directory = Path(data.ROOT) / "analysis_reports"
+    files = sorted(
+        directory.glob("*.json"), key=lambda f: f.stat().st_mtime, reverse=True
+    )
+    return [
+        {"id": f.stem, "saved": f.stat().st_mtime}
+        for f in files[:50]
+        if len(f.stem) == 64
+    ]
+
+
+@router.get("/reports/{key}")
+def reopen(key: str):
+    if len(key) != 64 or any(c not in "0123456789abcdef" for c in key):
+        raise ValueError("Invalid report identifier")
+    path = Path(data.ROOT) / "analysis_reports" / (key + ".json")
+    if not path.is_file():
+        raise ValueError("Report unavailable")
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != key:
+        raise ValueError("Report revision mismatch")
+    return {**json.loads(raw), "report_id": key}
+
+
 @router.post("/research")
 def ask(req: Question):
+    key = req.progress_id
+
+    def update(stage, done=0, total=0):
+        if key:
+            with LOCK:
+                PROGRESS[key] = {"stage": stage, "done": done, "total": total}
+
+    if key:
+        with LOCK:
+            if key in PROGRESS:
+                raise ValueError("Research request already active")
+            PROGRESS[key] = {"stage": "Resolving selections"}
+    try:
+        return run_research(req, update)
+    finally:
+        with LOCK:
+            PROGRESS.pop(key, None)
+
+
+def run_research(req, update):
+    if req.quick and not (req.symbols or req.catalog):
+        raise ValueError("Enter symbols or catalogue series for Python-only mode.")
     if not (req.symbols or req.catalog):
         if req.sync:
             raise ValueError("Select equity symbols explicitly for Upstox refresh.")
@@ -95,7 +154,16 @@ def ask(req: Question):
             ) from exc
         if not (req.symbols or req.catalog):
             raise ValueError("Select symbols or catalogue series")
-    result = research(req.question, req.symbols, req.catalog, data.ROOT, sync=req.sync)
+    result = research(
+        req.question,
+        req.symbols,
+        req.catalog,
+        data.ROOT,
+        sync=req.sync,
+        update=update,
+        quick=req.quick,
+    )
+    update("Saving report")
     return save_report(result, req.question, data.ROOT)
 
 
@@ -183,6 +251,33 @@ def attach_features(dataset: str, file: UploadFile):
     return {"rows": len(features), "revision": hashlib.sha256(raw).hexdigest()}
 
 
+@router.get("/window/{dataset}")
+def decision_window(dataset: str, lookback: int = 20):
+    if not 6 <= lookback <= 252:
+        raise ValueError("Lookback must be between 6 and 252 sessions")
+    with data.database() as db:
+        row = db.execute("SELECT meta FROM datasets WHERE id=?", [dataset]).fetchone()
+        if not row or json.loads(row[0]).get("frequency") != "1d":
+            raise ValueError("Choose a daily dataset")
+    bars, holdout = slice_excluding_holdout(
+        dataset, data.load_bars_as_of(dataset), root=data.ROOT
+    )
+    days = sorted(
+        parse_ist_timestamp_series(bars.timestamp.drop_duplicates())
+        .dt.strftime("%Y-%m-%d")
+        .unique()
+    )
+    if len(days) <= lookback:
+        raise ValueError(
+            f"Only {len(days)} development sessions. Reduce lookback or select more data."
+        )
+    return {
+        "first": days[lookback],
+        "last": days[-1],
+        "cutoff": holdout["cutoff_date"][:10],
+    }
+
+
 def inputs(cfg, prospective=False):
     with data.database() as db:
         row = db.execute(
@@ -232,8 +327,14 @@ def inputs(cfg, prospective=False):
         bars, holdout = slice_excluding_holdout(cfg.dataset, bars, root=data.ROOT)
     if "available_at" not in bars:
         raise ValueError("Missing bar available_at evidence")
-    stamps = parse_ist_timestamp_series(bars.timestamp)
-    known = parse_ist_timestamp_series(bars.available_at)
+
+    def timestamp_column(column):
+        if isinstance(column.dtype, pd.DatetimeTZDtype):
+            return column.dt.tz_convert("Asia/Kolkata")
+        return parse_ist_timestamp_series(column)
+
+    stamps = timestamp_column(bars.timestamp)
+    known = timestamp_column(bars.available_at)
     if (
         stamps.isna().any()
         or known.isna().any()
@@ -247,15 +348,23 @@ def inputs(cfg, prospective=False):
         raise ValueError(
             "Daily OHLC needs a publication timestamp at or after the close. Midnight bar labels alone are insufficient."
         )
-    bars["day"] = stamps.dt.strftime("%Y-%m-%d")
+    bars["day"] = stamps.dt.normalize().map(lambda stamp: stamp.date().isoformat())
     if bars.duplicated(["day", "symbol"]).any():
         raise ValueError("Duplicate session/symbol")
-    if (
-        not np.isfinite(bars[["open", "close", "volume"]]).all().all()
-        or (bars[["open", "close", "volume"]] <= 0).any().any()
-    ):
-        raise ValueError("Missing, invalid or untradeable bar")
-    close = bars.pivot(index="day", columns="symbol", values="close").sort_index()
+    values = bars[["open", "close", "volume"]].apply(pd.to_numeric, errors="coerce")
+    invalid = ~(np.isfinite(values) & values.gt(0)).all(axis=1)
+    if invalid.any() and (cfg.mode == "verified" or prospective):
+        example = bars.loc[invalid].iloc[0]
+        raise ValueError(
+            f"{int(invalid.sum())} invalid price or volume bars, including {example.symbol} on {example.day}. Repair before fills or use ranks only for exploration."
+        )
+    # Retain the calendar even on suspended sessions. Never impute or backfill prices.
+    close = (
+        bars.assign(close=values.close.mask(invalid))
+        .pivot(index="day", columns="symbol", values="close")
+        .sort_index()
+    )
+    close.attrs["excluded"] = int(invalid.sum())
     days = list(close.index)
     if not days or (known > pd.Timestamp.now(tz="Asia/Kolkata")).any():
         raise ValueError("Missing or future-dated development bars")
@@ -269,13 +378,13 @@ def inputs(cfg, prospective=False):
     )
     if start >= len(days):
         raise ValueError(
-            f"Need {cfg.lookback} warm-up sessions and at least one decision before the locked holdout."
+            f"Need {cfg.lookback} warm-up sessions and one decision by {days[-1]}. Holdout starts {holdout['cutoff_date'][:10]}. Clear First decision for automatic selection."
         )
     if cfg.universe == "NIFTY200":
         panel = resolve_membership_panel(intervals, days[start:], expected_count=200)
         if not panel["pit_verified"]:
             raise ValueError(
-                "Nifty 200 dated membership incomplete or conflicting. No snapshot substitution."
+                "Nifty 200 dated membership incomplete or conflicting. Import dated constituents or explicitly select Snapshot for exploratory ranks (survivorship risk)."
             )
         members = panel["daily_symbols"]
     else:
@@ -283,7 +392,9 @@ def inputs(cfg, prospective=False):
     for d in days[start:]:
         if cfg.universe == "NIFTY200" and len(members[d]) != 200:
             raise ValueError("Expected exactly 200 dated symbols")
-        if not members[d].issubset(close.loc[d].dropna().index):
+        if (prospective or cfg.mode == "verified") and not members[d].issubset(
+            close.loc[d].dropna().index
+        ):
             raise ValueError(f"Incomplete roster prices on {d}")
     sidecar = (
         Path(data.ROOT)
@@ -434,9 +545,14 @@ def step_day(db, rid, i, day, prices, bars, allowed, features, cfg, fee):
         WHERE run=? AND exit_day<? GROUP BY day,symbol ORDER BY day DESC,symbol LIMIT 2000""",
             [rid, day],
         ).fetchall()
-        if "ML ranking" in cfg.engines
+        if cfg.mode == "verified" and "ML ranking" in cfg.engines
         else []
     )
+    if (
+        cfg.mode == "signals_only"
+        and not prices.reindex(columns=sorted(allowed)).notna().all().any()
+    ):
+        return f"{day} skipped · no continuous tradable history"
     ranks, regime, sectors, x = scores(prices, allowed, features, day, training)
     ranks = blended(ranks, cfg.engines, cfg.combinations)
     skipped = []
@@ -526,6 +642,20 @@ def worker(rid, lockfile=None):
                     features,
                     cfg,
                     fee,
+                )
+                if (
+                    i == len(days) - 1
+                    and not db.execute(
+                        "SELECT 1 FROM signals WHERE run=? LIMIT 1", [rid]
+                    ).fetchone()
+                ):
+                    raise ValueError(
+                        "No eligible signals. Check continuous price history and engine inputs. "
+                        + note
+                    )
+                note = (
+                    f"{day} · {close.attrs.get('excluded', 0)} invalid bars excluded across development data · "
+                    + note
                 )
                 db.execute(
                     "UPDATE scans SET done=done+1,message=?,state=? WHERE id=?",
@@ -649,6 +779,16 @@ def status(rid: str, offset: int = 0):
                 )
             ]
         )
+        # Never present older signals as picks for an empty final session.
+        latest = (info["message"] or "")[:10]
+        if (
+            info["opportunities"]
+            and latest.count("-") == 2
+            and info["opportunities"][0]["day"] != latest
+        ):
+            info["opportunities"] = []
+        if info["state"] == "running":
+            return {**info, "groups": [], "years": [], "paper": []}
         info.update(diagnostics(db, rid))
         info["groups"] = [
             dict(r)
@@ -930,7 +1070,9 @@ def reconcile(rid: str, request: ForwardInput):
         meta = json.loads(row[0])
     require_forward_data(meta, request.dataset)
     bars = data.load_bars_as_of(request.dataset)
-    bars["day"] = parse_ist_timestamp_series(bars.timestamp).dt.strftime("%Y-%m-%d")
+    bars["day"] = parse_ist_timestamp_series(
+        bars.timestamp.drop_duplicates()
+    ).dt.strftime("%Y-%m-%d")
     bars = bars.set_index(["day", "symbol"], verify_integrity=True)
     now = pd.Timestamp.now(tz="Asia/Kolkata")
     updates = []

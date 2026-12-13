@@ -1,3 +1,4 @@
+import {Activity, Reading} from "./ResearchDisplay";
 import {Overview} from "./OnlineEvidencePanel";
 import React, { useState } from "react";
 import { api } from "../api";
@@ -13,7 +14,7 @@ function safeLink(url: string) {
   return /^https?:\/\//i.test(url);
 }
 
-function Action({ label, pending, route, body }: {
+export function Action({ label, pending, route, body }: {
   label: string; pending: string; route: string; body: Record<string, string>;
 }) {
   const [busy, setBusy] = useState(false);
@@ -33,12 +34,13 @@ function Action({ label, pending, route, body }: {
   }
   return <div>
     <button type="button" disabled={busy} aria-busy={busy} onClick={run}>{busy ? pending : label}</button>
+    {busy&&<Activity label={pending}/>}
     <div aria-live="polite">
       {error && <p>{error}</p>}
-      {result?.summary && <p style={{whiteSpace: "pre-wrap"}}>{result.summary}</p>}
+      {result?.summary && <Reading text={result.summary} title="Research summary"/>}
       {result?.coverage && <small>{result.coverage}</small>}
       <Overview report={result}/>
-      {result?.sections?.map((s:any,i:number)=><article key={i}><a href={s.url} target="_blank" rel="noreferrer">Page {s.page} ↗</a> · {s.generated?"Qwen analysis":"Extracted text"}<p style={{whiteSpace:"pre-wrap"}}>{s.text}</p></article>)}
+      {result?.sections?.map((s:any,i:number)=><article key={i}><a href={s.url} target="_blank" rel="noreferrer">Page {s.page} ↗</a> · {s.generated?"Qwen analysis":"Extracted text"}<Reading text={s.text} title={s.generated?"Qwen · Page notes":"Original text"}/></article>)}
       {!result?.notice && result?.message && <p>{result.message}</p>}
       {!result?.notice && result?.leads?.filter((l: {url:string}) => safeLink(l.url)).map((l: {url:string;title:string}) =>
         <div key={l.url}><a href={l.url} target="_blank" rel="noreferrer">{l.title}</a></div>)}

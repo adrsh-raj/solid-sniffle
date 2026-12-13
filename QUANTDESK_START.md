@@ -1,14 +1,25 @@
 # QuantDesk • F9 research and F10 discovery
 
-Linux, Python 3.11 with venv. Run from the extracted QuantDesk directory.
+Linux, Python 3.11 with venv. Run from the existing solid-sniffle directory. A checkout needs Node.js and npm for the initial UI build.
 
 ```bash
 bash start-quantdesk.sh
 ```
 
-Open http://127.0.0.1:8767. Initial setup needs internet for Python dependencies. The browser bundle is included. The launcher disables automatic data catch-up by default. It starts no trial. OpenAPI is at /docs. Use a separate port with PORT=8768 if needed.
+Open http://127.0.0.1:8767. Initial setup needs internet for Python dependencies. The launcher rebuilds missing or outdated UI assets. The launcher disables automatic data catch-up by default. It starts no trial. OpenAPI is at /docs. Use a separate port with PORT=8768 if needed.
 
 The ZIP contains code and built UI. It excludes private datasets, credentials, model weights, replays and the virtual environment. From an existing checkout, use its original directory for snapshots with relative paths. In a fresh directory, import real data or configure QUANTDESK_HOME to reference a compatible catalog with resolvable paths. Back up that catalog before opening it with new code. Avoid concurrent DuckDB writers from separate processes.
+
+## Local acceptance checklist
+
+1. Stop the old server with Ctrl+C. Run `bash start-quantdesk.sh` from the project folder. Open http://127.0.0.1:8767 and hard refresh with Ctrl+Shift+R. Startup does not launch a scan.
+2. Open F9 Research. Search MARKSANS and pick the exact NSE equity. If daily history is missing, use **Download daily prices (Upstox)**, follow the job in F8, then repeat the search. Fundamentals and daily prices have separate coverage.
+3. In F9, try **Search online** for “Marksans Pharma revenue growth and expansion”. Check the overview, numbered citations, conflicts and original links. With no key or readable originals, expect a coverage notice. For **Latest filing**, compare the subject and collapsed source excerpt with the PDF. Select **Summarize this filing with Qwen** and check the page references and coverage.
+4. Open F10 Discovery → Python research. Use **Reopen saved report** to inspect existing results without another model call. For a fast new analysis enter `MARKSANS, CIPLA` in NSE symbols and `NIFTY50_INDEX` in catalogue IDs. Ask “Compare annual revenue, margins and risk against Nifty.” Select **Python only**, leave refresh off, run, then check coverage, fiscal rows, charts, risk and regression. Missing evidence stays blank. Download JSON.
+5. For Qwen, clear **Python only** and repeat. While it runs switch to Research, check your previous result and return to Discovery. Expect an activity spinner, elapsed time and per-stage counters when totals are known. Click a chart point for its own explanation. A failed model leaves Python evidence available. Upstox refresh is optional and can require a valid token. Switching tabs preserves the workspace during the page session. Reloading clears unsaved form state.
+6. Open Opportunity scanner. Use a real NSE daily equity basket, **Ranks only**, **Snapshot**, **Momentum**, lookback 20. **First decision** is the earliest allowed ranking session after warm-up. Blank starts at the earliest eligible session. Check the displayed date range and choose **Last development session only** for a small local check. Your old blocked record remains in history. Scan creates a new trial. Only click **Scan & rank opportunities** when ready for local historical computation. Check the new trial ID, ranking and exclusion count. To test pause and resume use a longer window. Changing inputs or code requires a new trial.
+7. In ranks-only mode an invalid open, close or volume excludes the affected stock until its entire lookback is tradable again. No price imputation. Snapshot can suffer survivorship bias. Dated Nifty membership needs historical evidence. Base engines may skip missing sector, factor or model inputs. No probabilities or net returns are produced by ranks-only trials.
+8. Expand **Verified delivery costs** and select **Check date coverage without running**. Uncovered periods should remain blocked for verified replay. Avoid launching model training or combination sweeps during a simple smoke test. Read the forward paper requirements below before using a dedicated forward snapshot.
 
 ## Research
 

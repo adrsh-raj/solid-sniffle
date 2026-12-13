@@ -1,6 +1,7 @@
+import {Activity, Reading} from "./ResearchDisplay";
 import {Report} from "./Discovery";
 import { EquityBrief } from "./EquityBrief";
-import { FilingFeed, PlotExplanation } from "./ResearchActions";
+import { Action, FilingFeed, PlotExplanation } from "./ResearchActions";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api, fmtNum } from "../api";
 import { EChartBox } from "./EChartBox";
@@ -411,6 +412,10 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
           ))}
         </div>
 
+        {askLoading&&<Activity label="Reading local evidence"/>}
+        {askExplainLoading&&<Activity label="Python analysis and Qwen explanation"/>}
+        {standaloneWebLoading&&<Activity label="Searching and comparing online sources"/>}
+        {filingLoading&&<Activity label="Opening exchange disclosure"/>}
         {askLoading && (
           <small className="mono" style={{ display: "block", marginTop: 8, color: "#38bdf8" }} data-testid="ask-quantdesk-loading">
             Running read-only database query...
@@ -718,14 +723,15 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                                 </a>
                               </div>
                               <div>Page / Section used: <strong style={{ color: "#fbbf24" }} data-testid="filing-page-section">{filingResult.primary_filing.section_or_subject}</strong></div>
-                              <div>Subject: {filingResult.primary_filing.filing_subject}</div>
+
                               <div>SHA-256: {filingResult.primary_filing.content_sha256} | Nature: {filingResult.primary_filing.figure_vs_commentary}</div>
                             </div>
                             <div className="panel-card" style={{ marginTop: 6, background: "#0b131c", padding: 6 }} data-testid="filing-passage-excerpt">
-                              <small style={{ color: "#94a3b8", display: "block" }}>Verified Passage Excerpt:</small>
-                              <div className="mono" style={{ fontSize: 11, color: "#e2e8f0", whiteSpace: "pre-wrap" }}>
-                                {filingResult.primary_filing.passage_excerpt}
-                              </div>
+                              <Reading title="Exchange disclosure · Subject" text={filingResult.primary_filing.filing_subject}/>
+                              {/^https?:/.test(filingResult.primary_filing.original_document_url||"")&&<Action key={filingResult.primary_filing.original_document_url} label="Summarize this filing with Qwen" pending="Reading PDF pages with Qwen…" route="market/research/filing-action" body={{action:"summary",url:filingResult.primary_filing.original_document_url}}/>}
+                              <details><summary>Verified passage excerpt · original PDF text</summary>
+                                <Reading title="Source excerpt" text={filingResult.primary_filing.passage_excerpt}/>
+                              </details>
                             </div>
                           </div>
                         ) : (
@@ -773,7 +779,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                       </span>
                     </div>
                     <div className="mono" data-testid={askExplain.used_qwen && askExplain.text ? "ask-qwen-text" : "ask-fallback-summary"} style={{ marginTop: 6, color: "#e2e8f0", fontSize: 12 }}>
-                      {askExplain.used_qwen && askExplain.text ? askExplain.text : (
+                      {askExplain.used_qwen && askExplain.text ? <Reading text={askExplain.text}/> : (
                         <>
                           {askExplain.error && <p role="alert">{askExplain.error}</p>}<strong>{askExplain.fallback_label || "Database summary."}</strong> {askExplain.fallback_text}
                         </>
@@ -957,7 +963,7 @@ export function ResearchWorkspace({ onError }: { onError: (msg: string) => void 
                     )}
                     {askExplain.used_qwen && askExplain.text ? (
                       <div className="mono" data-testid="ask-qwen-text" style={{ marginTop: 6, color: "#e2e8f0", fontSize: 12 }}>
-                        {askExplain.text}
+                        <Reading text={askExplain.text}/>
                       </div>
                     ) : (
                       <div className="mono" data-testid="ask-fallback-summary" style={{ marginTop: 6, color: "#e2e8f0", fontSize: 12 }}>

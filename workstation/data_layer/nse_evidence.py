@@ -366,6 +366,25 @@ def enrich(root, report):
                         (*syms, day),
                     )
                 ]
+            if "2004-01-01" <= str(day) <= "2013-12-31":
+                result["archive"] = {
+                    "quotes": [
+                        dict(row)
+                        for row in db.execute(
+                            "select symbol,isin,opening,high,low,closing,volume from quotes where day=? order by symbol",
+                            (day,),
+                        )
+                    ],
+                    "previous": db.execute(
+                        "select max(day) from quotes where day < ? and day >= '2004-01-01'",
+                        (day,),
+                    ).fetchone()[0],
+                    "next": db.execute(
+                        "select min(day) from quotes where day > ? and day <= '2013-12-31'",
+                        (day,),
+                    ).fetchone()[0],
+                    "source": bhav(date.fromisoformat(str(day)))[1],
+                }
             result["raw_bars"] = [
                 dict(x)
                 for x in db.execute(

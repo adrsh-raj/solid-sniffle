@@ -116,7 +116,7 @@ class ReleaseTests(unittest.TestCase):
         from tempfile import TemporaryDirectory
         from zipfile import ZipFile
 
-        from workstation.data_layer.nse_evidence import build, evidence
+        from workstation.data_layer.nse_evidence import build, enrich, evidence
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -132,3 +132,18 @@ class ReleaseTests(unittest.TestCase):
             build(root)
             build(root, incremental=True)
             self.assertEqual(evidence(root, "2004-01-01")["coverage"][-1]["records"], 1)
+            report = {
+                "date": "2004-01-01",
+                "asset": "nifty50",
+                "index": [],
+                "members": [],
+                "changes": [],
+                "change_log": [],
+            }
+            archive = enrich(root, report)["nse"]["archive"]
+            self.assertEqual(archive["quotes"][0]["symbol"], "X")
+            self.assertEqual(archive["quotes"][0]["closing"], 2)
+            self.assertEqual(report["members"], [])
+            missing = enrich(root, {**report, "date": "2004-01-02"})["nse"]["archive"]
+            self.assertEqual(missing["quotes"], [])
+            self.assertEqual(missing["previous"], "2004-01-01")

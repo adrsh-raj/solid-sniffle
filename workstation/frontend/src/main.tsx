@@ -136,6 +136,12 @@ function TerminalApp() {
 
   // Navigation, Layout, Command Bar & Async Console state
   const [activeTab, setActiveTab] = useState<TabId>("backtest");
+  const [archiveRequest,openArchive]=useState(0);
+  function browseArchive(){
+    openArchive(n=>n+1);
+    setActiveTab("discovery");
+    setErrorMsg("");
+  }
   const [visited, setVisited] = useState<Partial<Record<TabId,boolean>>>({});
   useEffect(()=>{
     if(activeTab==="research"||activeTab==="discovery")setVisited(prev=>({...prev,[activeTab]:true}));
@@ -963,10 +969,14 @@ function TerminalApp() {
                 <select
                   value={datasetId}
                   onChange={(e) => {
+                    if(e.target.value==="archive-2004"){browseArchive();return}
                     const found = datasets.find((d) => d.id === e.target.value);
                     if (found) selectDataset(found);
                   }}
                 >
+                  <optgroup label="Historical archive · browse only">
+                    <option value="archive-2004">2004–2013 · NSE equities + Nifty index ↗</option>
+                  </optgroup>
                   {!datasets.length && <option value="">No dataset loaded</option>}
                   {datasets.map((d) => (
                     <option key={d.id} value={d.id}>
@@ -976,6 +986,7 @@ function TerminalApp() {
                   ))}
                 </select>
               </label>
+              <button className="qd-archive-link" onClick={browseArchive}>Browse NSE archive · 2004–2013 ↗</button>
               <label className="inline-check">
                 <input type="checkbox" checked={includeSynthList} onChange={(e) => setIncludeSynthList(e.target.checked)} />
                 Show SYNTHETIC fixtures
@@ -1428,7 +1439,7 @@ function TerminalApp() {
             )}
 
             {(visited.discovery || activeTab==="discovery") && <div hidden={activeTab!=="discovery"} style={{height:"100%"}}>
-              <Discovery datasets={datasets} selected={datasetId}/>
+              <Discovery archiveRequest={archiveRequest} datasets={datasets} selected={datasetId}/>
             </div>}
             {(visited.research || activeTab==="research") && <div hidden={activeTab!=="research"} style={{height:"100%",overflow:"auto"}}>
               <ResearchWorkspace onError={setErrorMsg} />

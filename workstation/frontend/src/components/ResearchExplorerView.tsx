@@ -1,3 +1,4 @@
+import {EvidenceGuide,RowGuide,measure,seriesName} from "./EvidenceGuide";
 import {Reading} from "./ResearchDisplay";
 import { PlotExplanation } from "./ResearchActions";
 import React, { useEffect, useMemo, useState } from "react";
@@ -27,6 +28,7 @@ export function ResearchExplorerView({
   const [selectedEdge, setSelectedEdge] = useState<any>(null);
   const [selectedObs, setSelectedObs] = useState<any>(null);
   const [sourceInspector, setSourceInspector] = useState<any>(null);
+  const [page,setPage]=useState(0);
   const [evFilter, setEvFilter] = useState<"all" | "included" | "excluded">("all");
   const [webQuery, setWebQuery] = useState<string>(result.question || "");
   const [webRes, setWebRes] = useState<any>(null);
@@ -40,7 +42,7 @@ export function ResearchExplorerView({
   const [journalMsg, setJournalMsg] = useState<string>("");
 
   useEffect(() => {
-    setSubView("summary");
+    setSubView("summary");setEvFilter("all");setPage(0);
     setActiveTarget(result.reconciliation?.primary_target || result.primary_targets?.[0] || "");
     setSelectedEdge(null);
     setSelectedObs(null);
@@ -85,6 +87,10 @@ export function ResearchExplorerView({
     return rows.filter((r) => r.status === evFilter);
   }, [result, activeTarget, evFilter]);
 
+  const xName=seriesName(scatterData?.x_series_id||result.driver_id,"First series");
+  const yName=seriesName(scatterData?.y_series_id||activeTarget,"Second series");
+  const start=page*50;
+  const visible=evidenceRows.slice(start,start+50);
   const scatterOption = useMemo(() => {
     const pts = scatterData?.points || [];
     if (!pts.length) return null;
@@ -193,7 +199,11 @@ export function ResearchExplorerView({
     };
   }, [result.charts]);
 
+  const inspection=React.useRef(0);
+  useEffect(()=>{inspection.current++},[page,evFilter,activeTarget,result.run_id]);
   async function inspectObservation(obsRow: any) {
+    const request=++inspection.current;
+    setSourceInspector(null);
     setSelectedObs(obsRow);
     const sid = obsRow.status === "included" ? scatterData?.x_series_id || result.driver_id : result.driver_id;
     const tid = obsRow.status === "included" ? scatterData?.y_series_id || activeTarget : activeTarget;
@@ -205,7 +215,7 @@ export function ResearchExplorerView({
           ? api<any>(`market/research/source-record?series_id=${encodeURIComponent(tid)}&date=${encodeURIComponent(obsRow.target_date || obsRow.date)}`)
           : Promise.resolve(null),
       ]);
-      setSourceInspector({ row: obsRow, x_record: srcX, y_record: srcY });
+      if(request===inspection.current)setSourceInspector({ row: obsRow, x_record: srcX, y_record: srcY });
     } catch (e) {
       onError(String(e));
     }
@@ -365,6 +375,7 @@ export function ResearchExplorerView({
 
   return (
     <div className="stack-sm" style={{ marginTop: 8 }} data-testid="research-explorer-view">
+      <EvidenceGuide key={result.run_id+activeTarget} points={scatterData?.points||[]} x={xName} y={yName}/>
       {/* 1. One-Click View Switcher (Answer · Chart · Sources) + Qwen & Export */}
       <div className="row-between" style={{ flexWrap: "wrap", gap: 6 }} data-testid="research-view-tabs">
         <div className="row-gap">
@@ -680,7 +691,7 @@ export function ResearchExplorerView({
                       type="button"
                       className={`btn-xs ${activeTarget === tid ? "btn-primary" : ""}`}
                       data-testid={`target-tab-${tid}`}
-                      onClick={() => setActiveTarget(tid)}
+                      onClick={() => {setPage(0);setSelectedObs(null);setSourceInspector(null);setActiveTarget(tid)}}
                     >
                       {tid} (N={tAnalyses[tid]?.matched_count ?? 0})
                     </button>
@@ -725,9 +736,9 @@ export function ResearchExplorerView({
                       Close
                     </button>
                   </div>
-                  <pre className="mono" style={{ fontSize: 10.5, whiteSpace: "pre-wrap", color: "#cbd5e1", margin: "4px 0 0 0" }}>
-                    {JSON.stringify({ driver: sourceInspector.x_record?.observation, target: sourceInspector.y_record?.observation }, null, 2)}
-                  </pre>
+                  <RowGuide row={sourceInspector.row} x={xName} y={yName}/>
+                {[[xName,sourceInspector.x_record],[yName,sourceInspector.y_record]].map(([name,record],i)=><p key={i}><strong>{name}</strong> · {record?.observation?.source||"Source unavailable"} · Available at {record?.observation?.available_at||"unknown time"}</p>)}
+                <details><summary>Original source records</summary><pre style={{whiteSpace:"pre-wrap"}}>{JSON.stringify({driver:sourceInspector.x_record?.observation,target:sourceInspector.y_record?.observation},null,2)}</pre></details>
                 </div>
               )}
             </div>
@@ -849,9 +860,9 @@ export function ResearchExplorerView({
           <div className="panel-card" style={{ background: "#081018" }} data-testid="research-evidence-table-panel">
             <div className="row-between">
               <div>
-                <h3>Evidence Observations (Click row to inspect source provenance)</h3>
-                <small className="mono" style={{ color: "#94a3b8" }}>
-                  Showing {evidenceRows.length} rows for {activeTarget || "study"} (Included={scatterData?.total_points_count ?? 0}, Excluded={tAnalyses[activeTarget]?.excluded_count ?? 0})
+                <h3>Evidence by date · {xName} and {yName}</h3>
+                <small>
+                  Showing {visible.length?start+1:0}–{start+visible.length} of {fmtNum(evidenceRows.length)} rows in this view. Included rows enter the calculation. Select a row to see its source.
                 </small>
               </div>
               <div className="row-gap">
@@ -860,7 +871,7 @@ export function ResearchExplorerView({
                     key={f}
                     type="button"
                     className={`btn-xs ${evFilter === f ? "btn-primary" : ""}`}
-                    onClick={() => setEvFilter(f)}
+                    onClick={() => {setPage(0);setEvFilter(f);setSelectedObs(null);setSourceInspector(null)}}
                   >
                     {f.toUpperCase()}
                   </button>
@@ -868,23 +879,32 @@ export function ResearchExplorerView({
               </div>
             </div>
 
-            <div style={{ maxHeight: 240, overflow: "auto", marginTop: 6 }}>
+            <div className="qd-story">
+              <RowGuide row={selectedObs||visible[0]} x={xName} y={yName}/>
+              <div className="qd-controls">
+                <button disabled={!page} onClick={()=>{setPage(page-1);setSelectedObs(null);setSourceInspector(null)}}>Previous 50</button>
+                <span>Page {page+1} of {Math.max(1,Math.ceil(evidenceRows.length/50))}</span>
+                <button disabled={start+50>=evidenceRows.length} onClick={()=>{setPage(page+1);setSelectedObs(null);setSourceInspector(null)}}>Next 50</button>
+              </div>
+            </div>
+            <div key={page+evFilter+activeTarget} style={{ maxHeight: "48vh", overflow: "auto", marginTop: 6 }}>
               <table className="data-table">
                 <thead>
                   <tr>
                     <th>Date</th>
                     <th>Status</th>
-                    <th>X Value</th>
-                    <th>Y Value</th>
+                    <th>{xName}</th>
+                    <th>{yName}</th>
                     <th>Venue</th>
                     <th>Source / Exclusion</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {evidenceRows.slice(0, 120).map((r: any, idx: number) => (
+                  {visible.map((r: any, idx: number) => (
                     <tr
                       key={`${r.date}-${idx}`}
                       data-testid={`evidence-row-${r.date}`}
+                      tabIndex={0} onKeyDown={e=>{if(e.key==="Enter")inspectObservation(r)}}
                       onClick={() => inspectObservation(r)}
                       style={{
                         cursor: "pointer",
@@ -897,8 +917,8 @@ export function ResearchExplorerView({
                           {r.status}
                         </span>
                       </td>
-                      <td>{r.x !== undefined ? `${fmtNum(r.x, 2)} (${r.x_unit})` : "—"}</td>
-                      <td>{r.y !== undefined ? `${fmtNum(r.y, 3)} (${r.y_unit})` : "—"}</td>
+                      <td>{measure(r.x,r.x_unit)}</td>
+                      <td>{measure(r.y,r.y_unit)}{r.target_date&&r.target_date!==r.date&&<small> · {r.target_date}</small>}</td>
                       <td>{r.x_venue ? `${r.x_venue} / ${r.y_venue}` : "—"}</td>
                       <td>{r.status === "included" ? `${r.x_source} | ${r.y_source}` : `${r.reason}: ${r.detail}`}</td>
                     </tr>

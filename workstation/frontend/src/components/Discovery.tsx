@@ -12,10 +12,32 @@ function Grid({rows,columns,action}:{rows:any[],columns:string[],action?:(id:num
     <tbody>{rows.map((row,i)=><tr key={i}>{columns.map(c=><td key={c}>{typeof row[c]==="number"?["probability","mean_probability","hit_rate"].includes(c)?fmtNum(100*row[c])+"%":fmtNum(row[c],4):row[c]??"—"}</td>)}
       {action&&<td><button disabled={!!row.tracked} onClick={()=>action(row.id)}>{row.tracked?"Tracked":"Paper ticket"}</button></td>}</tr>)}</tbody></table></div>
 }
-export function Focus({active}:{active:boolean}){
+function Archive({archive,day,go}:{archive:any,day:string,go:(day:string)=>void}){
+  const [query,search]=useState(""),[page,move]=useState(0);
+  const rows=archive.quotes.filter((row:any)=>row.symbol.includes(query.trim().toUpperCase()));
+  const pages=Math.ceil(rows.length/25), current=Math.max(0,Math.min(page,pages-1));
+  const sample=rows[current*25];
+  return <section className="qd-story" data-testid="legacy-archive">
+    <div className="qd-head"><h3>{day} · {archive.quotes.length.toLocaleString("en-IN")} NSE equities</h3>
+      <div className="qd-controls">{["previous","next"].map(k=><button key={k} disabled={!archive[k]} onClick={()=>{go(archive[k]);move(0)}}>{k==="previous"?"← Previous":"Next →"} {archive[k]}</button>)}</div></div>
+    {!archive.quotes.length?<p>No archive file for this date. Choose a nearby available session.</p>:<>
+      <p>These are all EQ listings in the exchange file. Index membership and weight require separate records. Prices are raw rupees before split or dividend adjustments.</p>
+      <div className="qd-controls"><label>Find a symbol<input type="search" value={query} placeholder="RELIANCE, INFY…" onChange={e=>{search(e.target.value);move(0)}}/></label>
+        <a href={archive.source}>NSE source ZIP ↗</a>
+        <button onClick={()=>downloadText("NSE-EQ-"+day+".json",JSON.stringify(archive.quotes))}>Export full session</button></div>
+      {sample?<><p><strong>{sample.symbol}</strong> opened at ₹{sample.opening.toFixed(2)} and closed at ₹{sample.closing.toFixed(2)}. Volume was {sample.volume.toLocaleString("en-IN")} shares.</p>
+      <Grid rows={rows.slice(current*25,current*25+25)} columns={["symbol","opening","high","low","closing","volume","isin"]}/>
+      <div className="qd-controls"><button disabled={!current} onClick={()=>move(current-1)}>Previous page</button>{rows.length} matches · Page {current+1} of {pages}<button disabled={current+1>=pages} onClick={()=>move(current+1)}>Next page</button></div></>:<p>No matching symbol on {day}.</p>}
+    </>}
+  </section>
+}
+
+export function Focus({active,archiveRequest=0}:{active:boolean,archiveRequest?:number}){
   const [asset,choose]=useState("nifty50"),[day,setDay]=useState(""),[q,search]=useState("");
   const [snapshot,report]=useState<any>(null),[err,fail]=useState(""),[loading,busy]=useState(false);
   const [revision,refresh]=useState(0);
+  function showArchive(){choose("nifty50");setDay("2004-01-01");refresh(n=>n+1)}
+  useEffect(()=>{if(archiveRequest){showArchive();document.querySelector(".qd-lab")?.scrollTo?.(0,0)}},[archiveRequest]);
   useEffect(()=>{
     if(!active)return;
     let stale=false;
@@ -32,6 +54,7 @@ export function Focus({active}:{active:boolean}){
     <div className="qd-controls">
       <label>Universe<select value={asset} onChange={e=>choose(e.target.value)}><option value="nifty50">Nifty 50 + members</option><option value="gold">Gold</option></select></label>
       <label>Observation date<input type="date" value={day} onChange={e=>setDay(e.target.value)}/></label>
+      <button onClick={showArchive}>Open 2004 archive</button>
       <button onClick={()=>{setDay("");refresh(n=>n+1)}}>Latest session</button>
       {r&&<button onClick={()=>downloadText(asset+"-"+r.date+".json",JSON.stringify(r,null,2))}>Export snapshot</button>}
     </div>
@@ -43,11 +66,13 @@ export function Focus({active}:{active:boolean}){
         <Grid rows={r.prices} columns={["series","day","val","unit","origin"]}/>
       </>:<>
         {r.nse&&<>
+          {r.nse.archive&&<Archive archive={r.nse.archive} day={r.date} go={setDay}/>}
           <details><summary>Research v2 · development trials · {r.nse.v2?.length||0} recent runs</summary>
             <p>Reconstructed membership · residual and overnight factors · assumed costs. Missing point-in-time records block promotion. Preview with <code>bash start-quantdesk.sh v2</code>.</p>
             {r.nse.v2?.map((t:any)=><details key={t.id}><summary>{t.id} · {t.state} · {t.cohorts} cohorts</summary><pre>{JSON.stringify(t.report,null,2)}</pre></details>)}
           </details>
           <h3>NSE Indices · price and total return</h3>
+          {r.nse.benchmarks.length>0&&<p>PR tracks index prices. TRI includes reinvested dividends. Both are index levels, not percentage returns.</p>}
           <Grid rows={r.nse.benchmarks} columns={["series","day","level"]}/>
           <details><summary>Official archive coverage and corporate actions</summary>
             <Grid rows={r.nse.coverage} columns={["series","first_day","last_day","records"]}/>
@@ -174,6 +199,9 @@ export function Report({report}:{report:any}){
   return <>
     <div className="qd-head"><h3>{notes.comparison?"Qwen research brief":notes.status?.startsWith("Python only")?"Python report":"Python results · Qwen brief unavailable"}</h3><button onClick={()=>downloadText("research.json",JSON.stringify(r,null,2))}>Download report</button></div>
     {notes.status&&<p role="status">{notes.status}</p>}
+    {rel.length>0&&<section className="qd-story"><h3>How the series moved together</h3>
+      {rel.slice(0,3).map((v:any,i:number)=><p key={i}><strong>{v.x} and {v.y}</strong> · Correlation {fmtNum(v.r,3)}. {Math.abs(v.r)<0.2?"The linear pattern was weak.":v.r>0?"They tended to move together.":"They tended to move in opposite directions."}</p>)}
+      <small>Values near zero indicate little linear association. Even a strong relationship cannot establish a cause.</small></section>}
     <Reading title="Qwen · What the evidence shows" text={notes.comparison}/>
     {Object.entries(notes.sections||{}).map(([key,body])=><Reading key={key} title={"Qwen · "+key} text={String(body)}/>)}
     <div className="qd-controls">
@@ -219,7 +247,7 @@ export function Report({report}:{report:any}){
 
 const StableReport=React.memo(Report);
 const cols=["day","engine","rank","symbol","sector","regime","score","expected","probability","samples","entry_day","entry","exit_day","exit","buy_cost","sell_cost","actual","error"];
-export function Discovery({datasets,selected}:{datasets:Dataset[],selected:string}){
+export function Discovery({datasets,selected,archiveRequest=0}:{datasets:Dataset[],selected:string,archiveRequest?:number}){
   const real=datasets.filter(d=>!d.synthetic && d.frequency==="1d");
   const [dataset,setDataset]=useState(real.find(d=>d.id===selected)?.id||real[0]?.id||"");
   useEffect(()=>{
@@ -235,7 +263,8 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
   const [horizon,setHorizon]=useState(5),[quantity,setQuantity]=useState(1),[slip,setSlip]=useState(5);
   const [index,setIndex]=useState<any>(),[id,setId]=useState(""),[run,setRun]=useState<any>(),[offset,setOffset]=useState(0);
   const [question,setQuestion]=useState(""),[symbols,setSymbols]=useState(""),[catalog,setCatalog]=useState("");
-  const [tab,setTab]=useState("Opportunity scanner");
+  const [tab,setTab]=useState(archiveRequest?"Nifty 50 & Gold":"Opportunity scanner");
+  useEffect(()=>{if(archiveRequest)setTab("Nifty 50 & Gold")},[archiveRequest]);
   const [sync,setSync]=useState(false);
   const [job,setJob]=useState(""),[researchError,setResearchError]=useState("");
   const [saved,setSaved]=useState<any[]>([]),[range,setRange]=useState<any>();
@@ -315,7 +344,7 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
       {researchError&&<p role="alert">{researchError}</p>}
       {report&&<><h3>{report.question}</h3><StableReport key={report.report_id} report={report}/></>}
     </div>
-    <Focus active={tab==="Nifty 50 & Gold"}/>
+    <Focus archiveRequest={archiveRequest} active={tab==="Nifty 50 & Gold"}/>
     <Portfolio active={tab==="Portfolio"}/>
     <div hidden={tab!=="Opportunity scanner"}>
     <p>Scanner results are independent signals. Open Portfolio to replay a shared cash balance.</p>
@@ -376,6 +405,7 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
         {!v.submitted&&<button disabled={working} onClick={()=>control("/"+id+"/orders/"+v.id)}>Queue paper buy · {run.config.quantity} shares at next open</button>}
         <pre>{JSON.stringify(v,null,2)}</pre></details>)}</article>}
       <h3>Latest development session · {run.opportunities?.[0]?.day||(run.state==="running"?"waiting":"no picks")} · {run.variants} variants</h3>
+      {run.opportunities?.length>0&&<section className="qd-story"><h3>How to read these picks</h3><p>On {run.opportunities[0].day}, <strong>{run.opportunities[0].engine}</strong> ranked <strong>{run.opportunities[0].symbol}</strong> #{run.opportunities[0].rank} within that strategy. {run.config.mode==="signals_only"?"This scan ranked candidates without simulating a buy or sale. There is no realised profit to report.":run.opportunities[0].probability==null?"There is no probability estimate for this pick. A blank field does not mean a 0% chance.":"Probability measures how often similar earlier trades made money. Expected return measures the average size of gains and losses."}</p></section>}
       <p>Historical picks only. Highest prior profit frequency per symbol, then expected return and rank. Votes count overlapping strategies, not independent confirmations. Dashes indicate insufficient data.</p>
       <Grid rows={run.opportunities||[]} columns={["symbol","sector","engine","regime","rank","probability","expected","samples","votes"]}/>
       <h3>Ranked signals · {run.config.mode==="verified"?"Verified net replay":run.config.mode==="assumed_current"?"Assumed current fees":"Ranks only · no fills"}</h3><p>Expected and actual net returns in %. Error = actual − expected in pp. Probability uses prior positive net outcomes. Forecasts require 30 matured, non-overlapping samples. Prices and costs in ₹.</p>

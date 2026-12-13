@@ -170,3 +170,24 @@ Replace the uppercase IDs. Only --run simulates. Ctrl+C pauses at the last commi
 The plan reports source variant dependencies. A single portfolio does not rerun the combination grid. Daily factor records join by instrument and symbol at receipt time. Use --features /path/to/releases.csv for additional dated inputs with columns `symbol,available_at,source,sector,fundamental,macro`. Use unique symbol/release pairs, actual publication timestamps, consistent factor definitions and verifiable sources. Blanks retain prior observations. The last known value persists until superseded. Review stale releases. An absent sector or filing history cannot be inferred from today's metadata.
 
 Optional --scheduled-macro conditions evidence on the sign of the trailing 20-observation ICE US Dollar Index change when no stock-level macro factor is active. It uses the local reconstructed closing schedule, up to seven calendar days stale, evaluated by 16:00 IST. Historical fetches may contain revisions. This option cannot certify original vintages or unlock the scanner's missing company factors.
+
+## F10 → Nifty 50 & Gold
+
+This is an isolated research database. Existing strategies, scanner databases, daily jobs and non-focus assets are unchanged. Run from the repository root with the existing catalog.duckdb and market snapshots. Close the catalog writer before rebuilding.
+
+```bash
+bash start-quantdesk.sh focus
+bash start-quantdesk.sh focus --day 2026-09-30 --export nifty-sep30.json
+bash start-quantdesk.sh focus --asset gold --day 2026-12-08 --export gold-dec08.json
+bash start-quantdesk.sh focus --build
+bash start-quantdesk.sh focus --sync --older-prices
+bash start-quantdesk.sh focus --index-archive
+```
+
+- With no options, inspect coverage. The default date follows the last index session. Exports create a new JSON file. GET /api/focus?day=2025-01-06&asset=nifty50 returns the same dated report. Asset gold keeps vendor, COMEX, MCX contracts, monthly gold and occasional INR quotes separate.
+- --build uses the local focus_sources directory and current catalog. --sync downloads public mirrors into staging, with optional --older-prices for vendor archives. --index-archive attempts public NSE price-index levels from launch through 2007. Availability and endpoint formats can change. Index levels alone cannot recover weights. Use --build after local data updates. No automated trading, daily sync or paid subscription is started.
+- Public source paths and file hashes are in the sources table. m.csv is filtered to Nifty 50. The aditya-jha reconstruction uses inclusive starts and exclusive exits from 2014. Tickers may be normalized to recent names. BKKB20 historical lists are isolated in early_audit because of date and count conflicts. The prathmeshgupta monthly fund proxy stays in proxy. It is never forward-filled into daily weights. Known temporary spin-offs are shown separately with NSE notice links. No inference of a delisting from an index exit.
+- For authorized historical EOD files, normalize headers to `day,symbol,isin,weight_pct,available_at,source` and run `bash start-quantdesk.sh focus --eod FILE.csv`. Use ISO dates, offset-aware release timestamps and percentages. Import only standard 50-security dates with documented source. A batch must sum to 100% within 0.05 percentage points on every date, with unique ISINs and symbols. Repeated dates are rejected. Exceptional constituent counts need reconciliation. Imports override reconstruction only on the exact date and remain unverified. NSE offers constituent data at https://www.niftyindices.com/offerings/data-subscription.
+- In focus.duckdb join panel and idx by day. Stock prices use symbol matches for reconstructed lists and require matching ISIN on imported days. Check origin and instrument changes. Vendor adjustments differ across files. Missing closes remain null. Stock counts alone cannot certify identity or survivorship. delivery_available and event records must be checked separately before predictive use.
+- session_factors is an exploratory as-of view by observation day. received_factors filters that view to documented receipts by 16:00 IST and can omit late updates. Neither is a certified vintage database. A series with no trustworthy timestamp remains reference only. Check age_days, especially across the rainfall archive gap. Crop production sums nonmissing records by crop year and unit. June 30 is a period label, never a release timestamp. The crop change is relative to the previous observation. Trailing z uses 5 to 10 earlier observations in the same calendar month. Climate and solar series are hypotheses only.
+- The active private database and downloaded data are outside Git. On a separate machine the original local catalog and snapshots are prerequisites. Verify data source permissions before redistribution.

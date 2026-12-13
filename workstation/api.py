@@ -180,6 +180,8 @@ from .discovery import router as discovery_router
 app.include_router(discovery_router)
 from .portfolio_replay import router as portfolio_router
 app.include_router(portfolio_router)
+from .data_layer.focus import router as focus_router
+app.include_router(focus_router)
 
 
 @app.exception_handler(ValueError)

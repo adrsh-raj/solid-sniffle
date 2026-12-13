@@ -11,6 +11,10 @@ if [[ ! -f "$V/.ready" || workstation/requirements.txt -nt "$V/.ready" ]] || ! "
   "$V/bin/python" -m pip install -r workstation/requirements.txt
   touch "$V/.ready"
 fi
+if [[ "${1:-}" == "focus" ]]; then
+  shift
+  exec "$V/bin/python" -m workstation.data_layer.focus "$@"
+fi
 if [[ "${1:-}" == "portfolio" ]]; then
   shift
   exec "$V/bin/python" -m workstation.portfolio_replay "$@"

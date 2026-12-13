@@ -12,6 +12,63 @@ function Grid({rows,columns,action}:{rows:any[],columns:string[],action?:(id:num
     <tbody>{rows.map((row,i)=><tr key={i}>{columns.map(c=><td key={c}>{typeof row[c]==="number"?["probability","mean_probability","hit_rate"].includes(c)?fmtNum(100*row[c])+"%":fmtNum(row[c],4):row[c]??"—"}</td>)}
       {action&&<td><button disabled={!!row.tracked} onClick={()=>action(row.id)}>{row.tracked?"Tracked":"Paper ticket"}</button></td>}</tr>)}</tbody></table></div>
 }
+function Focus({active}:{active:boolean}){
+  const [asset,choose]=useState("nifty50"),[day,setDay]=useState(""),[q,search]=useState("");
+  const [snapshot,report]=useState<any>(null),[err,fail]=useState(""),[loading,busy]=useState(false);
+  const [revision,refresh]=useState(0);
+  useEffect(()=>{
+    if(!active)return;
+    let stale=false;
+    busy(true);fail("");report(null);
+    api("focus?asset="+asset+(day?"&day="+encodeURIComponent(day):""))
+      .then(x=>{if(!stale)report(x)}).catch(e=>{if(!stale)fail(String(e))})
+      .finally(()=>{if(!stale)busy(false)});
+    return ()=>{stale=true};
+  },[active,asset,day,revision]);
+  const r=snapshot?.asset===asset&&(!day||day===snapshot.date)?snapshot:null;
+  if(!active)return null;
+  return <article>
+    <div className="qd-head"><h3>Nifty 50 &amp; Gold · Historical data</h3><strong>Research only</strong></div>
+    <div className="qd-controls">
+      <label>Universe<select value={asset} onChange={e=>choose(e.target.value)}><option value="nifty50">Nifty 50 + members</option><option value="gold">Gold</option></select></label>
+      <label>Observation date<input type="date" value={day} onChange={e=>setDay(e.target.value)}/></label>
+      <button onClick={()=>{setDay("");refresh(n=>n+1)}}>Latest index session</button>
+      {r&&<button onClick={()=>downloadText(asset+"-"+r.date+".json",JSON.stringify(r,null,2))}>Export snapshot</button>}
+    </div>
+    {loading&&<Activity label="Checking dated records"/>}{err&&<p role="alert">{err}</p>}
+    {r&&<>
+      <h3>{r.date} · {asset==="gold"?"Gold quotes":"Nifty 50 · "+(r.index[0]?.px?.toFixed(2)??"No close")}</h3>
+      {asset==="gold"?<>
+        <p>Quotes are separate by product and unit. Monthly averages, vendor bars and futures are not interchangeable.</p>
+        <Grid rows={r.prices} columns={["series","day","val","unit","origin"]}/>
+      </>:<>
+        <p>{r.history.first_day} to {r.history.last_day} · {r.history.sessions} roster sessions · {r.history.full_prices} with 50 closes · {r.history.weighted_sessions} with imported daily weights</p>
+        <p role="status">{r.members.length===0?"No roster for this date. No substitution from current stocks.":r.members[0].kind==="RECONSTRUCTED"?"Reconstructed membership · symbol matches only. Daily weights unavailable. Verify aliases and corporate actions before testing.":"Imported day file · structural checks only."}</p>
+        {r.special_lines.length>0&&<><h3>Temporary demerger lines · inspect separately</h3><Grid rows={r.special_lines} columns={["entity","from_day","listing","until_exclusive","state"]}/>{r.special_lines.map((line:any)=><a key={line.entity} href={line.notice} target="_blank" rel="noreferrer">Exchange notice · {line.entity}</a>)}</>}
+        <h3>{r.members.length} members · {r.members.filter((m:any)=>m.closing!=null).length} closes</h3>
+        <Grid rows={r.members} columns={["symbol","isin","weight_pct","opening","closing","volume","deliv_per","ex_events","origin"]}/>
+        <p>Financial disclosures received by cutoff · {r.financials.length} matched issuers. Available statements are included in the JSON export.</p>
+        <h3>Latest reconstructed change by selected date</h3>
+        <Grid rows={r.changes} columns={["effective_day","action","symbol","evidence"]}/>
+        <details><summary>All recorded replacements through this date</summary><Grid rows={r.change_log} columns={["effective_day","action","symbol","evidence"]}/></details>
+        <details><summary>Monthly fund proxy · separate from daily index weights</summary>
+          <p>Normalised holdings for reference. Assumed release dates are unverified.</p>
+          <Grid rows={r.monthly_proxy} columns={["as_of_date","company_name","isin","industry","proxy_pct","assumed_release"]}/>
+        </details>
+        {r.audit.length>0&&r.date<"2014-01-01"&&<p>Excluded early archive · {r.audit[0].day} had {r.audit[0].names} candidate names. Unverified.</p>}
+      </>}
+      <h3>Linked observations</h3>
+      <p>Latest observation on or before this date. Check age and receipt time. Trailing z compares with up to 10 prior readings in the same calendar month, minimum 5. Reference rows may include later revisions and cannot be used as historical trading inputs.</p>
+      <label>Find series <input placeholder="Rain, crop, Brent, VIX, sunspots…" value={q} onChange={e=>search(e.target.value)}/></label>
+      <Grid rows={r.factors.filter((v:any)=>v.series.toLowerCase().includes(q.toLowerCase()))} columns={["series","day","age_days","val","unit","trailing_z","crop_change_pct","status","origin"]}/>
+      <details><summary>Available history and source files</summary>
+        <Grid rows={r.coverage} columns={["series","first_day","last_day","records","unit","origin"]}/>
+        {r.sources.map((s:any)=><a key={s.file} href={s.url} target="_blank" rel="noreferrer" style={{display:"inline-block",padding:7}}>{s.file}</a>)}
+      </details>
+    </>}
+  </article>
+}
+
 function Portfolio({active}:{active:boolean}){
   const [items,setItems]=useState<any>({sources:[],runs:[]});
   const [source,choose]=useState(""),[selected,select]=useState("");
@@ -217,7 +274,7 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
   }
   return <section className="qd-lab">
     <div className="qd-head"><div><small>QUANTDESK / F10</small><h2>Discovery</h2></div><strong>Paper only</strong></div>
-    <div className="qd-controls">{["Opportunity scanner","Portfolio","Python research"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</div>
+    <div className="qd-controls">{["Nifty 50 & Gold","Opportunity scanner","Portfolio","Python research"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</div>
     <div hidden={tab!=="Python research"}>
       {saved.length>0&&<label>Reopen saved report <select disabled={busy} value={report?.report_id||""} onChange={async e=>{
         if(!e.target.value)return;
@@ -235,6 +292,7 @@ export function Discovery({datasets,selected}:{datasets:Dataset[],selected:strin
       {researchError&&<p role="alert">{researchError}</p>}
       {report&&<><h3>{report.question}</h3><StableReport key={report.report_id} report={report}/></>}
     </div>
+    <Focus active={tab==="Nifty 50 & Gold"}/>
     <Portfolio active={tab==="Portfolio"}/>
     <div hidden={tab!=="Opportunity scanner"}>
     <p>Scanner results are independent signals. Open Portfolio to replay a shared cash balance.</p>

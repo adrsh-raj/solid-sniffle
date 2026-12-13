@@ -25,6 +25,7 @@ from .engine.delivery import (
     EXCHANGE,
     NOTICE,
     TARIFF,
+    AssumedDelivery,
     DatedDelivery,
     equity_snapshot,
     schedules,
@@ -52,7 +53,7 @@ class Scan(BaseModel):
     dataset: str = Field(min_length=1, max_length=160)
     constituents: Literal["NIFTY50", "NIFTY100", "NIFTY200", "NIFTY500"] | None = None
     roster_at: str | None = Field(default=None, max_length=64)
-    mode: Literal["verified", "signals_only"] = "verified"
+    mode: Literal["verified", "signals_only", "assumed_current"] = "verified"
     universe: Literal["NIFTY200", "Snapshot"] = "NIFTY200"
     engines: list[str] = Field(
         default_factory=lambda: list(ENGINES), min_length=1, max_length=8
@@ -63,6 +64,7 @@ class Scan(BaseModel):
     slip_bps: float = Field(default=5, ge=0, le=100)
     combinations: Literal["single", "equal", "weighted"] = "single"
     lookback: int = Field(default=20, ge=6, le=252)
+    follow: bool = False
     top: int = Field(default=5, ge=1, le=50)
 
 
@@ -215,6 +217,8 @@ def ledger():
         CREATE INDEX IF NOT EXISTS calibration ON signals(run,engine,regime,rank,step);
         CREATE TABLE IF NOT EXISTS fills(signal INTEGER PRIMARY KEY,entry_day TEXT,entry REAL,buy_cost REAL,buy_detail TEXT);
         CREATE TABLE IF NOT EXISTS outcomes(signal INTEGER PRIMARY KEY,exit_day TEXT,exit REAL,sell_cost REAL,sell_detail TEXT,actual REAL,error REAL);
+        CREATE TABLE IF NOT EXISTS exclusions(signal INTEGER PRIMARY KEY,day TEXT,side TEXT,reason TEXT);
+        CREATE TABLE IF NOT EXISTS followers(parent TEXT PRIMARY KEY,child TEXT UNIQUE,after_day TEXT,roster TEXT,last_day TEXT,note TEXT);
         CREATE TABLE IF NOT EXISTS paper(signal INTEGER PRIMARY KEY,created TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
         with db:
@@ -402,12 +406,12 @@ def inputs(cfg, prospective=False):
         if cfg.constituents:
             if (
                 prospective
-                or cfg.mode != "signals_only"
+                or cfg.mode == "verified"
                 or cfg.universe != "Snapshot"
                 or not cfg.roster_at
             ):
                 raise ValueError(
-                    "Current constituents require Snapshot and Ranks only. No historical verification or orders."
+                    "Current constituents require Snapshot. Use ranks only or assumed costs."
                 )
             ids, _ = roster(db, cfg.constituents, cfg.roster_at)
             if not set(ids).issubset(meta.get("instrument_ids", [])):
@@ -550,6 +554,8 @@ def inputs(cfg, prospective=False):
         if cfg.mode == "verified"
         else None
     )
+    if cfg.mode == "assumed_current":
+        fee = AssumedDelivery(cfg.slip_bps)
     revision = hashlib.sha256(
         pd.util.hash_pandas_object(bars, index=False).values.tobytes()
         + raw
@@ -580,7 +586,7 @@ def inputs(cfg, prospective=False):
     )
 
 
-def scores(prices, allowed, features, day, training):
+def scores(prices, allowed, features, day, training, decision_at=None):
     # The caller passes a window ending on the decision date, never an exit price.
     p = prices.reindex(columns=sorted(allowed)).dropna(axis=1)
     if p.empty:
@@ -598,7 +604,14 @@ def scores(prices, allowed, features, day, training):
     sectors = {}
     if not features.empty:
         f = (
-            features[features.known <= pd.Timestamp(day + " 16:00", tz="Asia/Kolkata")]
+            features[
+                features.known
+                <= (
+                    decision_at
+                    if decision_at is not None
+                    else pd.Timestamp(day + " 16:00", tz="Asia/Kolkata")
+                )
+            ]
             .drop_duplicates("symbol", keep="last")
             .set_index("symbol")
             .reindex(p.columns)
@@ -635,6 +648,25 @@ def settle(db, rid, i, day, bars, cfg, fee):
             [rid, step],
         ).fetchall()
         for r in rows:
+            if cfg.mode == "assumed_current":
+                if side == "SELL" and r["entry"] is None:
+                    continue
+                row = (
+                    bars.loc[(day, r["symbol"])]
+                    if (day, r["symbol"]) in bars.index
+                    else None
+                )
+                if (
+                    row is None
+                    or not np.isfinite([row[field], row.volume]).all()
+                    or row[field] <= 0
+                    or row.volume < cfg.quantity
+                ):
+                    db.execute(
+                        "INSERT INTO exclusions VALUES (?,?,?,?)",
+                        [r["id"], day, side, "Missing price or insufficient volume"],
+                    )
+                    continue
             if (day, r["symbol"]) not in bars.index:
                 raise ValueError(
                     f"Missing {side} bar for {r['symbol']} on {day}. Reconcile delisting or suspension."
@@ -673,8 +705,10 @@ def forecast(history):
     )
 
 
-def step_day(db, rid, i, day, prices, bars, allowed, features, cfg, fee):
-    if cfg.mode == "verified":
+def step_day(
+    db, rid, i, day, prices, bars, allowed, features, cfg, fee, decision_at=None
+):
+    if cfg.mode != "signals_only":
         settle(db, rid, i, day, bars, cfg, fee)
     # Embargo today's closures. Use only matured labels. Dedupe shared engine picks.
     training = (
@@ -683,15 +717,17 @@ def step_day(db, rid, i, day, prices, bars, allowed, features, cfg, fee):
         WHERE run=? AND exit_day<? GROUP BY day,symbol ORDER BY day DESC,symbol LIMIT 2000""",
             [rid, day],
         ).fetchall()
-        if cfg.mode == "verified" and "ML ranking" in cfg.engines
+        if cfg.mode != "signals_only" and "ML ranking" in cfg.engines
         else []
     )
     if (
-        cfg.mode == "signals_only"
+        cfg.mode != "verified"
         and not prices.reindex(columns=sorted(allowed)).notna().all().any()
     ):
         return f"{day} skipped · no continuous tradable history"
-    ranks, regime, sectors, x = scores(prices, allowed, features, day, training)
+    ranks, regime, sectors, x = scores(
+        prices, allowed, features, day, training, decision_at
+    )
     ranks = blended(ranks, cfg.engines, cfg.combinations)
     skipped = []
     for engine, _, _ in variants(cfg.engines, cfg.combinations):
@@ -740,7 +776,7 @@ def step_day(db, rid, i, day, prices, bars, allowed, features, cfg, fee):
         and len(skipped) == 1
     ):
         raise ValueError(
-            "ML needs matured trials. Use Multi-strategy with verified costs for walk-forward training."
+            "ML needs matured trials. Use Multi-strategy with simulated fills for walk-forward training."
         )
     return (
         f"{len(skipped)} unavailable (dated features or matured labels required) · "
@@ -807,6 +843,17 @@ def worker(rid, lockfile=None):
                     "UPDATE scans SET done=done+1,message=?,state=? WHERE id=?",
                     [note, "complete" if i == len(days) - 1 else "running", rid],
                 )
+        if cfg.follow:
+            from .tracking import enroll
+
+            try:
+                enroll(rid)
+            except Exception as exc:  # noqa: BLE001 - isolate follower from completed jobs
+                with ledger() as db:
+                    db.execute(
+                        "UPDATE scans SET message=message||? WHERE id=?",
+                        [" · follow registration failed: " + type(exc).__name__, rid],
+                    )
     except Exception as exc:  # noqa: BLE001 - persist failure at the worker boundary
         with ledger() as db:
             db.execute(
@@ -826,6 +873,8 @@ def launch(rid):
             raise ValueError("Worker finishing. Retry shortly.")
         with ledger() as db:
             info = job(db, rid)
+            if rid.startswith("follow-"):
+                raise ValueError("Daily follow runs are managed by the scheduler")
             if info["state"] == "complete":
                 raise ValueError("Trial already complete")
             lockfile = (Path(data.ROOT) / ("trial-" + rid + ".lock")).open("a")
@@ -842,6 +891,12 @@ def launch(rid):
 
 @router.post("/runs")
 def start_run(cfg: Scan):
+    if cfg.follow and (cfg.mode != "assumed_current" or not cfg.constituents):
+        raise ValueError("Daily follow requires an assumed-cost constituent basket")
+    if cfg.mode == "assumed_current" and cfg.horizon < 2:
+        raise ValueError(
+            "Delivery requires at least two sessions to avoid same-day exit"
+        )
     if len(set(cfg.engines)) != len(cfg.engines) or set(cfg.engines) - set(ENGINES):
         raise ValueError("Choose unique supported engines")
     rid = uuid.uuid4().hex
@@ -908,6 +963,10 @@ def status(rid: str, offset: int = 0):
             DETAIL + " ORDER BY step DESC,rank,engine LIMIT 100 OFFSET ?",
             [rid, max(offset, 0)],
         )
+        info["excluded_fills"] = db.execute(
+            "SELECT count(*) FROM exclusions e JOIN signals s ON e.signal=s.id WHERE s.run=?",
+            [rid],
+        ).fetchone()[0]
         info["forward"] = forward_book(db, rid)
         info["signals"] = [dict(r) for r in rows]
         info["variants"] = sum(
@@ -1071,7 +1130,7 @@ def forward(rid: str, request: ForwardInput):
     if info["state"] != "complete":
         raise ValueError("Choose a completed trial")
     base = Scan(**info["config"])
-    if base.constituents:
+    if base.constituents or base.mode == "assumed_current":
         raise ValueError("Current constituent snapshots are exploratory only.")
     if request.dataset == base.dataset:
         raise ValueError("Choose a separate fresh snapshot")
@@ -1218,9 +1277,7 @@ def reconcile(rid: str, request: ForwardInput):
         meta = json.loads(row[0])
     require_forward_data(meta, request.dataset)
     bars = data.load_bars_as_of(request.dataset)
-    bars["day"] = parse_ist_timestamp_series(
-        bars.timestamp.drop_duplicates()
-    ).dt.strftime("%Y-%m-%d")
+    bars["day"] = parse_ist_timestamp_series(bars.timestamp).dt.strftime("%Y-%m-%d")
     bars = bars.set_index(["day", "symbol"], verify_integrity=True)
     now = pd.Timestamp.now(tz="Asia/Kolkata")
     updates = []
@@ -1368,7 +1425,37 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("dataset", nargs="?")
     parser.add_argument("--start")
-    parser.add_argument("--signals-only", action="store_true")
+    cost = parser.add_mutually_exclusive_group()
+    cost.add_argument("--signals-only", action="store_true")
+    cost.add_argument(
+        "--assume-current",
+        action="store_true",
+        help="Use fixed Upstox delivery charges for exploratory net returns",
+    )
+    parser.add_argument("--basket", choices=list(INDEX_SIZES))
+    parser.add_argument("--quantity", type=int, default=1)
+    parser.add_argument("--slippage", type=float, default=5)
+    parser.add_argument(
+        "--follow",
+        action="store_true",
+        help="After completion save daily paper observations separately",
+    )
+    parser.add_argument("--list", action="store_true")
+    parser.add_argument(
+        "--unfollow",
+        metavar="PARENT_ID",
+        help="Stop future daily observation, retaining all history",
+    )
+    parser.add_argument(
+        "--enroll",
+        metavar="PARENT_ID",
+        help="Retry failed daily registration for a completed --follow run",
+    )
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="Inspect configuration only, without running any trials",
+    )
     parser.add_argument("--snapshot", action="store_true")
     parser.add_argument("--lookback", type=int, default=20)
     parser.add_argument("--horizon", type=int, default=5)
@@ -1377,41 +1464,143 @@ if __name__ == "__main__":
     )
     parser.add_argument("--resume")
     args = parser.parse_args()
-    if not (args.resume or args.dataset):
-        parser.error("Provide dataset ID or --resume RUN_ID")
-    rid = (
-        args.resume
-        or start_run(
-            Scan(
-                dataset=args.dataset,
-                lookback=args.lookback,
-                horizon=args.horizon,
-                combinations=args.combinations,
-                start=args.start,
-                mode="signals_only" if args.signals_only else "verified",
-                universe="Snapshot" if args.snapshot else "NIFTY200",
+    if args.unfollow:
+        with ledger() as db:
+            row = db.execute(
+                "SELECT child FROM followers WHERE parent=?", [args.unfollow]
+            ).fetchone()
+            if not row:
+                parser.error("No active follow for parent")
+            db.execute("DELETE FROM followers WHERE parent=?", [args.unfollow])
+            db.execute(
+                "UPDATE scans SET state='complete',message=message||' · tracking stopped' WHERE id=?",
+                [row[0]],
             )
-        )["id"]
-    )
+        print("Stopped tracking", row[0])
+        raise SystemExit
+    if args.enroll:
+        from .tracking import enroll
+
+        print(enroll(args.enroll))
+        raise SystemExit
+    if args.list:
+        with ledger() as db:
+            for row in db.execute(
+                "SELECT id,state,done,total,created,message FROM scans ORDER BY rowid DESC LIMIT 30"
+            ):
+                print(*row)
+        raise SystemExit
     if args.resume:
+        rid = args.resume
+        if args.plan:
+            with ledger() as db:
+                print(json.dumps(job(db, rid), indent=2))
+            raise SystemExit
         resume(rid)
+    else:
+        source = args.dataset
+        stamp = None
+        if args.basket:
+            if not args.assume_current and not args.signals_only:
+                parser.error(
+                    "Current baskets require --assume-current or --signals-only"
+                )
+            with data.database() as db:
+                ids, stamp = roster(db, args.basket)
+                catalog = {
+                    k: json.loads(v)
+                    for k, v in db.execute("SELECT id,meta FROM datasets").fetchall()
+                }
+            candidates = [
+                (str(m.get("last") or ""), m.get("rows", 0), k)
+                for k, m in catalog.items()
+                if equity_snapshot(m)
+                and m.get("frequency") == "1d"
+                and not m.get("synthetic")
+                and m.get("kind") == "historical"
+                and not m.get("scope_identity", {}).get("forward_only")
+                and set(ids) <= set(m.get("instrument_ids") or [])
+            ]
+            if not candidates or source and source not in [c[2] for c in candidates]:
+                parser.error("No daily equity snapshot covers that basket")
+            source = source or max(candidates)[2]
+        if not source:
+            parser.error("Provide dataset ID, --basket or --resume RUN_ID")
+        cfg = Scan(
+            dataset=source,
+            lookback=args.lookback,
+            horizon=args.horizon,
+            quantity=args.quantity,
+            slip_bps=args.slippage,
+            combinations=args.combinations,
+            start=args.start,
+            mode="signals_only"
+            if args.signals_only
+            else "assumed_current"
+            if args.assume_current
+            else "verified",
+            universe="Snapshot" if args.snapshot or args.basket else "NIFTY200",
+            constituents=args.basket,
+            roster_at=stamp,
+            follow=args.follow,
+        )
+        if cfg.mode == "assumed_current":
+            print(
+                "EXPLORATORY · current fees assumed · independent paper trades · adjusted prices may distort fills · snapshot survivorship risk"
+            )
+        print(cfg.model_dump_json(indent=2), flush=True)
+        if args.plan:
+            print("Plan only. No trial started.")
+            raise SystemExit
+        rid = start_run(cfg)["id"]
+    print("Resume: bash start-quantdesk.sh scan --resume", rid, flush=True)
+    started = time.monotonic()
+    initial = None
     try:
         while True:
             with ledger() as db:
                 info = job(db, rid)
+            if initial is None:
+                initial = info["done"]
+            n, total = info["done"], info["total"]
+            elapsed = time.monotonic() - started
+            pct = n / max(total, 1)
+            eta = (
+                f"{elapsed * (total - n) / (n - initial) / 60:.1f} min"
+                if n > initial
+                else "calculating"
+            )
+            width = int(pct * 24)
             print(
-                rid,
-                info["state"],
-                info["done"],
-                "/",
-                info["total"],
-                info["message"],
+                f"\r{info['state']} [{'#' * width}{'.' * (24 - width)}] {pct:.1%} {n}/{total} ETA {eta}  ",
+                end="",
                 flush=True,
             )
             if info["state"] != "running":
                 break
-            time.sleep(1)
+            time.sleep(2)
+        print("\n", info["message"])
+        if info["state"] == "blocked":
+            raise SystemExit(1)
     except KeyboardInterrupt:
         pause(rid)
-    if info["state"] == "blocked":
-        raise SystemExit(1)
+        print("\nPaused after last committed session.", rid)
+    finally:
+        while rid in ACTIVE:
+            time.sleep(0.1)
+    with ledger() as db:
+        if job(db, rid)["config"].get("follow"):
+            print(
+                "Daily follow:",
+                db.execute(
+                    "SELECT child FROM followers WHERE parent=?", [rid]
+                ).fetchone()
+                is not None,
+            )
+        print(
+            "Unfilled or unresolved signals:",
+            db.execute(
+                "SELECT count(*) FROM exclusions e JOIN signals s ON s.id=e.signal WHERE s.run=?",
+                [rid],
+            ).fetchone()[0],
+        )

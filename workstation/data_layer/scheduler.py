@@ -879,6 +879,23 @@ def run_scheduled_sync(
                     details={"error": err_msg},
                 )
 
+    if (
+        feed_keys is None
+        and trigger_kind in {"timer", "startup_catchup", "daily"}
+        and os.getenv("QUANTDESK_DAILY_RESEARCH", "1") != "0"
+    ):
+        from .daily import collect
+
+        try:
+            result = collect(resolved_root)
+            feed_outcomes["daily_research"] = {k: v for k, v in result.items() if k != "tasks"}
+        except Exception as exc:  # noqa: BLE001 - isolate provider failures
+            feed_outcomes["daily_research"] = {"status": "failed", "reason": type(exc).__name__}
+        targets.append("daily_research")
+        if feed_outcomes["daily_research"].get("status") == "ok":
+            succeeded += 1
+        else:
+            failed += 1
     fin_ist = datetime.now(IST).isoformat()
     run_status = "OK" if failed == 0 else ("PARTIAL" if succeeded > 0 else "FAILED")
     summary = {
@@ -1250,7 +1267,7 @@ def _try_api_scheduler_call(
 
     url_base = (base_url or os.environ.get("QUANTDESK_API_URL") or "http://127.0.0.1:8767").rstrip("/")
     try:
-        with httpx.Client(timeout=300.0) as client:
+        with httpx.Client(timeout=7200.0) as client:
             h = client.get(f"{url_base}/api/capabilities", timeout=2.0)
             if h.status_code != 200:
                 return None

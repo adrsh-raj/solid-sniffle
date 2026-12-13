@@ -11,6 +11,10 @@ if [[ ! -f "$V/.ready" || workstation/requirements.txt -nt "$V/.ready" ]] || ! "
   "$V/bin/python" -m pip install -r workstation/requirements.txt
   touch "$V/.ready"
 fi
+if [[ "${1:-}" == "daily" ]]; then
+  shift
+  exec "$V/bin/python" -m workstation.data_layer.daily "$@"
+fi
 (
   cd workstation/frontend
   if [[ ! -f dist/index.html ]] || [[ -n "$(find src index.html package*.json postcss.config.cjs tailwind.config.cjs tsconfig.json -newer dist/index.html -print -quit)" ]]; then

@@ -193,3 +193,37 @@ def coverage_windows(first, last):
             }
         )
     return result
+
+
+class AssumedDelivery(IndiaCostModel):
+    """Pinned retail delivery scenario. It cannot certify a historical period."""
+
+    def __init__(self, slip_bps):
+        scenario = {
+            **CURRENT,
+            "version": "assumed-upstox-flat-20261213",
+            "verification_status": "ASSUMED_CURRENT",
+            "basis": "Published standard Upstox NSE delivery fees held constant across dates. Independent orders, not account charges.",
+            "effective_from": "2016-01-01",
+            "effective_to": None,
+            "brokerage_bps": 0,
+            "brokerage_flat_inr": 20,
+        }
+        super().__init__(
+            "india_delivery",
+            custom_schedule=scenario,
+            cost_mode="USER_CONFIGURED",
+            slippage_model="fixed_bps",
+            slippage_bps=slip_bps,
+        )
+
+    def estimate_cost(self, **kw):
+        result = super().estimate_cost(**kw)
+        return {
+            **result,
+            "version": self.version,
+            "warning": self.basis,
+            "tariff_url": TARIFF,
+            "assumption": "assumed_current",
+            "promotable_as_verified_net": False,
+        }

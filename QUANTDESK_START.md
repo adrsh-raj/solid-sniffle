@@ -10,6 +10,53 @@ Open http://127.0.0.1:8767. Initial setup needs internet for Python dependencies
 
 The ZIP contains code and built UI. It excludes private datasets, credentials, model weights, replays and the virtual environment. From an existing checkout, use its original directory for snapshots with relative paths. In a fresh directory, import real data or configure QUANTDESK_HOME to reference a compatible catalog with resolvable paths. Back up that catalog before opening it with new code. Avoid concurrent DuckDB writers from separate processes.
 
+## Daily research and saved terminal runs
+
+Use the existing repository and its local data directory. The launcher accepts commands before opening the UI. Keep the system awake during downloads and long scans. Keep credentials in the existing local configuration. Never commit private data.
+
+### Inspect and refresh
+
+```bash
+cd /home/kali/Videos/solid-sniffle
+bash start-quantdesk.sh daily status
+systemctl --user status quantdesk-feed-sync.timer
+systemctl --user list-timers quantdesk-feed-sync.timer
+journalctl --user -u quantdesk-feed-sync.service -n 40 --no-pager
+```
+
+The existing Kali user timer calls the full scheduler on weekdays at 18:45 IST. It needs an active user systemd manager. A persistent timer can catch up when the manager starts. If the existing timer is inactive, run `systemctl --user enable --now quantdesk-feed-sync.timer`. The installed service uses the original working directory. A fresh clone on another machine needs its own scheduling. Restart an older running QuantDesk server after upgrading. Use one scheduler per catalog.
+
+```bash
+bash start-quantdesk.sh daily run
+bash start-quantdesk.sh daily reports
+```
+
+The first command starts a real incremental refresh and can use provider credits. The second prints the last 20 web evidence records. To seed the journal only from already downloaded data, use `bash start-quantdesk.sh daily import-local`. A local-only import does not check live credentials or generate historical calls to Qwen.
+
+- The normal market feeds continue through the existing scheduler. Additional research rotates ten companies per run day for Upstox financial statements and corporate actions, and two for Tavily discovery, direct source extraction and Qwen summaries. The pool uses locally mapped active Nifty 200 equities plus MARKSANS, CIPLA and SUNPHARMA where present. This is not daily coverage of every company's disclosures. An exchange-oriented fallback can result in two Tavily searches per selected company. Public search queries contain the symbol and date. Qwen receives the research excerpts at the configured model host.
+- Set QUANTDESK_COMPANIES_PER_DAY (1–50), QUANTDESK_WEB_PER_DAY (0 up to company limit), or QUANTDESK_DAILY_RESEARCH=0 in the executing environment. For the existing timer use a systemd service override. Shell-only changes do not change that timer. Web discovery is attempted at most once per selected company and date to control cost. Other failed items get up to three attempts across same-day reruns. Review partial, stale or interrupted tasks in daily status. A configured key does not guarantee provider quota or a running model.
+- The existing market catalog and Parquet files remain authoritative for structured feeds. The new daily.sqlite journal saves observations, hashes, provider payloads, source URLs, model notes, first-observed bars and company features. Later provider revisions never rewrite those first-observed prices. Web claims remain qualitative. Archived financial values become usable for daily follow after observation, never retroactively at fiscal period end. Historical dated factors still require the existing CSV with release times.
+- Daily follow uses observed session dates, current sectors, latest available annual margin and the sign of same-day net FII cash flows where present. Missing price feeds can delay or distort holding periods. Check daily status for gaps. Old imported prices do not trigger past signals.
+
+### Review the plan before heavy work
+
+```bash
+bash start-quantdesk.sh scan --basket NIFTY50 --assume-current --quantity 10 --lookback 20 --horizon 5 --follow --plan
+```
+
+The plan resolves the dataset without running a trial. Quantity 10 is an example per independent signal. One share can make fixed commissions dominate small trades. Change it explicitly for your experiment. Remove --plan only to start the local historical run.
+
+```bash
+bash start-quantdesk.sh scan --basket NIFTY50 --assume-current --quantity 10 --lookback 20 --horizon 5 --follow
+bash start-quantdesk.sh scan --list
+bash start-quantdesk.sh scan --resume RUN_ID
+```
+
+- Ctrl+C pauses. The discovery.sqlite ledger commits by session, with each signal, fee detail, exit and outcome persisted in the same transaction as its checkpoint. An interrupted transaction rolls back. Resume only with unchanged source code, tariff and input revision. Use the original ID printed at startup. To inspect runs in the browser, open Discovery and select trial history.
+- Default base engines run once per eligible decision date. ML may fit after enough mature labels. For larger runs, use --basket NIFTY200 or --combinations equal or weighted. The latter two request 255 or 311 variants before missing-data filters. Sweeps can take many hours and substantial disk space. Avoid concurrent jobs and changing source while running. No time estimate is guaranteed.
+- The assumed scenario applies a pinned standard Upstox delivery price list to every date. It uses ₹20 per executed order, ₹20 per sale debit, delivery STT, NSE charges including IPFT, SEBI, stamp, GST and --slippage basis points per side (default 5). The scenario uses independent orders, with no shared daily DP netting, and a minimum two-session horizon. See https://upstox.com/brokerage-charges/ and workstation/engine/delivery.py. It does not establish actual historical costs. Vendor-adjusted prices, unavailable exits, missing signals, current constituent lists and corporate actions can bias results. Check the excluded fill count. Verified historical mode still fails closed.
+- Opt-in --follow creates a separate follow-RUN_ID after completion. It waits until after the full original dataset and enrollment date, needs a fresh lookback, and scores only observed current closes after 16:00 IST. It keeps the enrolled basket fixed. No retroactive picks, automatic parameter sweeps, model refitting, or live broker orders. It starts its own outcome sample for forecasts. Heavy runs do not start on the daily timer. Use `bash start-quantdesk.sh scan --unfollow RUN_ID` to end tracking without deleting history. Use --enroll RUN_ID to retry a failed registration on a completed --follow run. Code changes can pause observation to prevent mixing revisions.
+
 ## Local acceptance checklist
 
 1. Stop the old server with Ctrl+C. Run `bash start-quantdesk.sh` from the project folder. Open http://127.0.0.1:8767 and hard refresh with Ctrl+Shift+R. Startup does not launch a scan.
@@ -24,7 +71,7 @@ The ZIP contains code and built UI. It excludes private datasets, credentials, m
 ## Index constituents and Qwen retries
 
 - F10 → Opportunity scanner → Historical snapshot → SINGLE (NIFTY50_IDX) or INDEX. Choose **Constituent equities**. The selected index identifies a roster. QuantDesk resolves NSE equity IDs against a separate local daily equity basket. The decision range and holdout come from that basket. Check the basket name, roster timestamp and member count before starting. This workflow never trades an index.
-- Nifty 50, 100, 200 and 500 require complete snapshot IDs in one equity dataset. A partial match blocks that option. Even with full ID coverage, a later IPO or unavailable bar can make a security ineligible on a particular date. The scanner reports the eligible count for the processed session. **Ranks only** and **Snapshot** are fixed for this exploratory view. Do not interpret results as historical index performance. Current constituents carry survivorship bias.
+- Nifty 50, 100, 200 and 500 require complete snapshot IDs in one equity dataset. A partial match blocks that option. Even with full ID coverage, a later IPO or unavailable bar can make a security ineligible on a particular date. The scanner reports the eligible count for the processed session. Choose **Ranks only** or **Assume current Upstox costs**. The universe stays on **Snapshot**. Do not interpret results as historical index performance. Current constituents carry survivorship bias.
 - F10 → Python research → Reopen saved report → **Generate Qwen brief from saved data**. The original report remains unchanged. The brief uses up to four recent available fiscal rows per issuer and the first twelve regression pairs. Use **Explain financials** for all available years, or select a specific statistical section. Click **Download report** to export the displayed revision. Python-only calculations and Qwen-backed calculations should agree for identical evidence.
 - Generation reads Ollama response chunks as they arrive. The request can take longer than the default 300-second inactivity timeout as long as data continues arriving. QUANTDESK_QWEN_IDLE_SECONDS controls that interval. If a timeout recurs, check the configured Ollama host and model with `ollama list` and `ollama ps`. An interrupted answer is discarded. A saved Python report can be used for another attempt without repeating the original download.
 - F9 → Search online generates a new cited overview. Compare each section with its links. Model interpretation can be wrong even when cited figures appear in a source.
@@ -47,7 +94,7 @@ bash start-quantdesk.sh scan DATASET_ID --signals-only
 bash start-quantdesk.sh scan DATASET_ID --resume RUN_ID
 ```
 
-The default CLI mode without --signals-only requests verified delivery and can fit a walk-forward ridge model. The --snapshot flag explicitly selects a fixed, potentially survivor-biased basket. Nifty 200 requires exactly 200 eligible dated members per session. Ctrl+C pauses a CLI trial. Resume checks input, tariff and code revision. The scanner saves one decision session per SQLite transaction under QUANTDESK_HOME/discovery.sqlite. The default root is private-data/workstation. The historical blotter tracks independent replay signals. Forward paper tickets use new observed bars. No broker orders, live fills or portfolio-level netting.
+The default CLI mode without --signals-only or --assume-current requests verified delivery and can fit a walk-forward ridge model. The --snapshot flag explicitly selects a fixed, potentially survivor-biased basket. Nifty 200 requires exactly 200 eligible dated members per session. Ctrl+C pauses a CLI trial. Resume checks input, tariff and code revision. The scanner saves one decision session per SQLite transaction under QUANTDESK_HOME/discovery.sqlite. The default root is private-data/workstation. The historical blotter tracks independent replay signals. Forward paper tickets use new observed bars. No broker orders, live fills or portfolio-level netting.
 
 Use daily NSE equity data with timestamp, symbol, open, high, low, close, volume and available_at. Include instrument_id when available. Use IST session times. Record real availability between 15:30 and 16:00, ensure session completeness and check corporate actions. Provider-generated availability equal to bar time does not independently prove release time. The scanner excludes the registered final holdout. By default it needs 20 warm-up sessions before the first decision. Ranks-only mode allows known vendor-adjusted prices, produces no fills, no net returns and no calibrated forecasts. Verified replay needs raw action-free prices.
 

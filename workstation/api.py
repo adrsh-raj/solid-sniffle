@@ -184,6 +184,8 @@ from .data_layer.focus import router as focus_router
 app.include_router(focus_router)
 from .data_layer.investigations import router as intelligence_router
 app.include_router(intelligence_router)
+from .data_layer.data_center import router as center_router
+app.include_router(center_router)
 
 
 @app.exception_handler(ValueError)

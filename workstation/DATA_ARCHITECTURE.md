@@ -134,3 +134,30 @@ The market date sets a 16:00 IST ceiling, capped at the current time. The option
 **Saving never runs a study.** The explicit estimate button uses eligible history through the earlier of the case date and 30 September 2024. Driver changes are percent returns except US 10Y changes in percentage points. The response is a subsequent non-overlapping target return over the chosen number of observations. At least 60 pairs are required. The directional statistic is correlation. The comparison uses 199 deterministic block permutations plus circular shifts of at least five observations in both directions. Tail fractions are diagnostics. Dependence, missing observations and repeated trials limit their interpretation. The count covers this registry only. No certified exposure, Sharpe claim, order or automatic promotion follows.
 
 Qwen can request only prices, events, membership or coverage in the selected dossier. No SQL or arbitrary code is executed from model output. Inspect the evidence packet before using its interpretation. Full citation verification, document span extraction, rainfall mapping and cross-engine validation remain separate work.
+
+## 14 December 2026 · Data intelligence center
+
+Open **Discovery → Data center** for the local registry, source links, checksums, row previews and export. The existing strategy, Research and Intelligence views retain their previous inputs.
+
+```bash
+bash start-quantdesk.sh data-center             # local report
+bash start-quantdesk.sh data-center --offline   # rebuild and audit cached inputs
+bash start-quantdesk.sh data-center --sync      # fetch public sources and rebuild
+```
+
+The explicit sync downloads the source list in `data_layer/center_sources.py`. It uses existing local NSE evidence, issuer files and focus database for reconciliation. It makes no new NSE web requests. A clean installation needs those three local inputs for the corresponding derived tables. Inspect refresh failures before reading a prior snapshot as current.
+
+Under `QUANTDESK_HOME/data-center` (default `private-data/workstation/data-center`), `bronze/<sha256>` contains original bytes. SQLite `registry.sqlite` records receipts, the current `dataset_registry`, historical audits and refresh failures. Read the active `relative_path` under `silver/P0` through `silver/P3` from the registry. Globbing versions double-counts records. `parquet_sha256` covers the physical output. For derived tables the source checksum covers the CSV serialization before adding audit columns. Keep source files private and check original licences before reuse.
+
+| Tables | Interpretation |
+|---|---|
+| equity, delivery_candidates, adjusted_gaps | Rohan Rao's selected EQ archive. Match date and as-traded symbol. Delivery uses quantity divided by volume with the published fraction as a cross-check. The gap audit covers 2016-01-01 through 2024-09-30. |
+| changes, intervals, snapshots, validation, renames | Marketcalls secondary reconstruction. Preserve dummy and extra lines. End dates are exclusive. Current symbols are lookup aids only. |
+| action_candidates, partial_adjustment | Retrospective split and bonus factors only, up to each raw series end. No dividend return, merger bridge, complex actions or identity certification. |
+| flows, cash_checked, cash_review | Arunkumar237 cash archive. Ambiguous dates in this specific file require month first. Check both net identities and the local PR calendar. The denominator counts sessions within the observed span. |
+| issuer_review | Consolidated OneD facts with original ticker and XML checksum. Bank interest is separate from sales. Exclude ambiguous annual and half-year labels. Review ISIN changes and demergers individually. |
+| usdinr, us_real_curve | Joined Federal Reserve H.10 and Treasury real yield histories. Component tables overlap the joined tables. |
+| cot, gold | CFTC combined COMEX positions use report dates. DataHub gold uses one observation per year before 1960. |
+| rain, World Bank indicator codes | Monthly subdivision rainfall and annual Indian indicators. Period starts identify the period. Annual completeness counts years between observed endpoints. |
+
+Unknown expected observations, quality scores and release timestamps stay null. Research rows remain ineligible for simulation. Eligibility requires at least 98% coverage, verified identity and release evidence, followed by a separate review. Reading `day` as a publication date would leak future information.

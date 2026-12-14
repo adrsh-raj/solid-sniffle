@@ -216,3 +216,7 @@ Search linked observations for ONI (dated at the end of its three-month window),
 ### NSE issuer data
 
 Inspect the local ledger with `bash start-quantdesk.sh issuers`. On a new checkout with the focus catalog initialized, run `bash start-quantdesk.sh issuers --sync` for historical exchange announcements, quarterly disclosures, shareholding reports and missing raw session prices. The launcher subsequently checks recent issuer releases. See [coverage and limitations](workstation/DATA_ARCHITECTURE.md). The data is local and excluded from Git.
+
+### Discovery → Intelligence
+
+Select TITAN and a market date for the dossier. Choose a chart point to inspect its evidence. To inspect index review notices choose NIFTY50_IDX. Saving a hypothesis is separate from running an estimate. The [research controls and scope](workstation/DATA_ARCHITECTURE.md) explain the cutoff, receipt history and exploratory placebo diagnostics.

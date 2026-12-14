@@ -182,6 +182,8 @@ from .portfolio_replay import router as portfolio_router
 app.include_router(portfolio_router)
 from .data_layer.focus import router as focus_router
 app.include_router(focus_router)
+from .data_layer.investigations import router as intelligence_router
+app.include_router(intelligence_router)
 
 
 @app.exception_handler(ValueError)

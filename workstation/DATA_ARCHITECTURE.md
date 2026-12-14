@@ -116,3 +116,21 @@ Use `bash start-quantdesk.sh issuers --symbol INFY --as-of 2023-06-30` to limit 
 The issuer downloader now archives fetched JSON payloads before local filtering and new XBRL documents by SHA-256 under issuer-source/bronze. The SQLite manifest retains URL, receipt time, digest and format. Existing cached JSON envelopes can be preserved with `bash start-quantdesk.sh issuers --preserve-cache`. These transformed files retain a legacy label. This archive is scoped to issuer downloads.
 
 Run `PYTHONPATH=.:src workstation/.venv/bin/python -m unittest workstation.tests.test_membership_history` to check reconstructed membership across the HDFC exit and 2024 replacements. These checks do not certify publication dates or historical index weights.
+
+## Market intelligence · 14 December 2026
+
+Open Discovery → Intelligence. Selecting an object creates a local DuckDB read model on first use. This requires an initialized focus database and locally accessible catalog Parquet files. Source file size and modification time changes invalidate the cached model. The revision is an invalidation fingerprint. Use the separate source hashes to inspect evidence.
+
+| Object | Evidence and time semantics |
+|---|---|
+| Security or index | Up to 252 eligible quotes. Open a point for the instrument, date, catalog content hash, Parquet path and timestamps. Adjusted historical bars may reflect later corporate actions. |
+| Factor | USD gold futures, Brent, USDINR, US 10Y. Recorded release schedules can be estimates. Dates reflect the source calendars. |
+| Membership | Reconstructed links are retrospective. The separate dated roster requires a complete day file with 50 distinct symbols and ISINs available by the cutoff. Structural completeness does not certify the source. |
+| Events | Recent issuer filings and matched index reviews. Review availability uses the day after the printed notice. Amber markers attach to the first displayed observation available after release. |
+| Investigation | A frozen sample of both series and up to twelve recent disclosures. The SQLite registry retains mechanisms, trial attempts, controls and decision reasons. Search for rejected cases or export a case as JSON. |
+
+The market date sets a 16:00 IST ceiling, capped at the current time. The optional local cutoff also filters observations by catalog receipt. It hides membership and documents whose receipt history cannot be established. This does not recreate deleted vendor vintages. Graph research states refer to the current registry, separate from historical observations.
+
+**Saving never runs a study.** The explicit estimate button uses eligible history through the earlier of the case date and 30 September 2024. Driver changes are percent returns except US 10Y changes in percentage points. The response is a subsequent non-overlapping target return over the chosen number of observations. At least 60 pairs are required. The directional statistic is correlation. The comparison uses 199 deterministic block permutations plus circular shifts of at least five observations in both directions. Tail fractions are diagnostics. Dependence, missing observations and repeated trials limit their interpretation. The count covers this registry only. No certified exposure, Sharpe claim, order or automatic promotion follows.
+
+Qwen can request only prices, events, membership or coverage in the selected dossier. No SQL or arbitrary code is executed from model output. Inspect the evidence packet before using its interpretation. Full citation verification, document span extraction, rainfall mapping and cross-engine validation remain separate work.

@@ -620,3 +620,9 @@ button[aria-busy="true"]::before {
 .qd-stats>div{padding:12px 16px;border-radius:6px;background:#142f40;font-size:14px;color:#c0d5e3}
 .qd-stats b{display:block;color:#f3fbff;font-size:24px;font-variant-numeric:tabular-nums}
 @media(max-width:700px){.qd-lab,.qd-story,.qd-reading{padding:12px}.qd-controls{gap:8px}}
+.qd-intel fieldset{border:0;min-width:0;padding:0;margin:12px 0}
+.qd-intel .qd-charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,435px),1fr));gap:16px}
+.qd-intel .qd-charts>section{min-width:0;padding:12px;background:#081723;border:1px solid #234155;border-radius:8px}
+.qd-intel pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;background:#07131c;padding:14px}
+.qd-intel summary{color:#9cdbef}
+.qd-intel button{margin:4px 4px 4px 0}

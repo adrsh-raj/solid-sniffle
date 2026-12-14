@@ -1,3 +1,4 @@
+import {Intelligence} from "./Intelligence";
 import {Activity, Reading} from "./ResearchDisplay";
 import React, {useEffect,useState} from "react";
 import {api,fmtNum,downloadText} from "../api";
@@ -330,7 +331,7 @@ export function Discovery({datasets,selected,archiveRequest=0}:{datasets:Dataset
   }
   return <section className="qd-lab">
     <div className="qd-head"><div><small>QUANTDESK / F10</small><h2>Discovery</h2></div><strong>Paper only</strong></div>
-    <div className="qd-controls">{["Nifty 50 & Gold","Opportunity scanner","Portfolio","Python research"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</div>
+    <div className="qd-controls">{["Nifty 50 & Gold","Intelligence","Opportunity scanner","Portfolio","Python research"].map(t=><button key={t} aria-pressed={t===tab} onClick={()=>setTab(t)}>{t}</button>)}</div>
     <div hidden={tab!=="Python research"}>
       {saved.length>0&&<label>Reopen saved report <select disabled={busy} value={report?.report_id||""} onChange={async e=>{
         if(!e.target.value)return;
@@ -348,6 +349,7 @@ export function Discovery({datasets,selected,archiveRequest=0}:{datasets:Dataset
       {researchError&&<p role="alert">{researchError}</p>}
       {report&&<><h3>{report.question}</h3><StableReport key={report.report_id} report={report}/></>}
     </div>
+    {tab==="Intelligence"&&<Intelligence/>}
     <Focus archiveRequest={archiveRequest} active={tab==="Nifty 50 & Gold"}/>
     <Portfolio active={tab==="Portfolio"}/>
     <div hidden={tab!=="Opportunity scanner"}>

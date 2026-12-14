@@ -91,7 +91,7 @@ def publish(
     if f.day.isna().any() or (
         k in URLS
         and k not in DATES
-        and k not in ("rain", "equity")
+        and k not in ("rain", "equity", "action_archive")
         and f.day.duplicated().any()
     ):
         raise ValueError("invalid dates")

@@ -11,6 +11,10 @@ if [[ ! -f "$V/.ready" || workstation/requirements.txt -nt "$V/.ready" ]] || ! "
   "$V/bin/python" -m pip install -r workstation/requirements.txt
   touch "$V/.ready"
 fi
+if [[ "${1:-}" == "timelines" ]]; then
+  shift
+  exec "$V/bin/python" -m workstation.data_layer.constituents "$@"
+fi
 if [[ "${1:-}" == "data-center" ]]; then
   shift
   exec "$V/bin/python" -m workstation.data_layer.data_center "$@"
@@ -55,5 +59,5 @@ fi
 if [[ $# -eq 0 ]]; then
   exec "$V/bin/python" -u -m workstation.data_layer.focus_start
 fi
-[[ "$1" == "--full" ]] || { echo 'Use data-center, focus, issuers, evidence, v2, scan, portfolio, daily or --full' >&2; exit 2; }
+[[ "$1" == "--full" ]] || { echo 'Use timelines, data-center, focus, issuers, evidence, v2, scan, portfolio, daily or --full' >&2; exit 2; }
 exec "$V/bin/python" -m uvicorn workstation.api:app --host 127.0.0.1 --port "${PORT:-8767}"

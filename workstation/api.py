@@ -186,6 +186,8 @@ from .data_layer.investigations import router as intelligence_router
 app.include_router(intelligence_router)
 from .data_layer.data_center import router as center_router
 app.include_router(center_router)
+from .data_layer.constituents import router as timelines_router
+app.include_router(timelines_router)
 
 
 @app.exception_handler(ValueError)

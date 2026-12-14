@@ -21,7 +21,7 @@ def action_factor(subject):
         if a and b:
             return b / (a + b)
     m = re.fullmatch(
-        r"Face Value Split(?: \(Sub-Division\))?[ -]*From R[se]\.? *(\d+)(?:/-)?(?: Per Share)? To R[se]\.? *(\d+)(?:/-)?(?: Per Share)?",
+        r"Face Value Split(?: \(Sub-Division\))?[ -]*(?:From )?R[se]\.? *(\d+)(?:/-)?(?: Per Share)? To R[se]\.? *(\d+)(?:/-)?(?: Per Share)?",
         subject.strip(),
         re.IGNORECASE,
     )

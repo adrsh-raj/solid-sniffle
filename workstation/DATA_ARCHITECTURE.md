@@ -161,3 +161,13 @@ Under `QUANTDESK_HOME/data-center` (default `private-data/workstation/data-cente
 | rain, World Bank indicator codes | Monthly subdivision rainfall and annual Indian indicators. Period starts identify the period. Annual completeness counts years between observed endpoints. |
 
 Unknown expected observations, quality scores and release timestamps stay null. Research rows remain ineligible for simulation. Eligibility requires at least 98% coverage, verified identity and release evidence, followed by a separate review. Reading `day` as a publication date would leak future information.
+
+## Constituent timelines
+
+Discovery → Timelines reads a separate retrospective index of evidence. Use `bash start-quantdesk.sh timelines --symbol ASIANPAINT` for one coverage report, or `bash start-quantdesk.sh timelines --rebuild` for all symbols. After updating the application, run `bash start-quantdesk.sh data-center --sync` once if the additional corporate action archive is missing. The API rebuilds the local SQLite file when the source database signatures change. Records are paged in groups of 40.
+
+- Each interval includes its start and excludes its end. Multiple spells are preserved. An archive floor is a lower bound on the observed history. Earlier dated snapshots and raw prices do not establish continuous membership. The 2014 window remains incomplete.
+- The original focus panel stays unchanged. The timeline applies reviewed changes from the CNX Nifty notice of April 2015, the February 2016 review, the accelerated March 2020 removal and the July 2020 replacement. Follow the Circular links for the original documents. Matching archive intervals can share an upstream source. They do not certify membership. Extra DVR and temporary dummy securities do not count as regular constituents.
+- The timeline compares the panel instrument key with the same month's Marketcalls identifier. A difference may indicate a changed ISIN or a vendor using a later identifier. This test is retrospective. No identifier is silently replaced.
+- Member prices retain their origins. VEDL and SSLT use the dated symbol transition in the local equity archive. PNB uses separate vendor quotes. Early NSE prices retain their original symbols and file references. Company actions and filings can extend beyond membership. The optional membership filter applies to the event date or filing publication date.
+- Scheme links record share entitlements separately from index exits and price adjustments. They do not value successor shares, settle fractional entitlements or create fills. The history filter controls displayed event dates only. This dossier is not a point-in-time input to the scanner, model or trading simulator.

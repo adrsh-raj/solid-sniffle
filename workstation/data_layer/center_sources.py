@@ -21,6 +21,8 @@ URLS = {
     for k in DATES
 }
 URLS.update(
+    pnb_history="https://raw.githubusercontent.com/aswinv90/indian-market-historical-data/main/data/NSE/PNB_NS.parquet",
+    action_archive="https://raw.githubusercontent.com/aswinv90/indian-market-historical-data/main/data/CORPORATE_ACTIONS/corporate_actions.csv",
     equity="https://api.kaggle.com/v1/datasets/download/rohanrao/nifty50-stock-market-data",
     flows="https://www.kaggle.com/api/v1/datasets/download/arunkumar237/fii-and-dii-trading-activity-in-india",
     rain="https://api.kaggle.com/v1/datasets/download/rajanand/rainfall-in-india",
@@ -100,6 +102,31 @@ def cash(df):
 
 def parse(k, raw):
     """Return category, title, licence, observations, nullable expected count."""
+    if k == "pnb_history":
+        f = pd.read_parquet(io.BytesIO(raw)).reset_index()
+        f["day"] = pd.to_datetime(f.Date)
+        if not (f.Close.gt(0) & f.Open.gt(0) & f.Volume.ge(0)).all():
+            raise ValueError("Invalid PNB quotes")
+        return (
+            "P0",
+            "Aswin V · PNB vendor price history",
+            "Check upstream terms",
+            f,
+            None,
+        )
+    if k == "action_archive":
+        f = pd.read_csv(io.BytesIO(raw), dtype=str)
+        f = f.loc[f.Series.eq("EQ")].copy()
+        f["day"] = pd.to_datetime(f.Ex_Date, format="%Y-%m-%d")
+        if f[["Symbol", "Purpose", "day"]].isna().any().any():
+            raise ValueError("Invalid action key")
+        return (
+            "P0",
+            "Aswin V · historical EQ corporate actions · secondary",
+            "Check original exchange rights",
+            f,
+            None,
+        )
     if k in DATES:
         f = pd.read_csv(io.BytesIO(raw), dtype=str, keep_default_na=False)
         f["day"] = f[DATES[k]]
